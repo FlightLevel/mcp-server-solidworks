@@ -25,7 +25,11 @@ param(
     # Use an already-built execution server folder instead of building it (skips -InteropDir).
     [string]$ServerBinDir,
 
-    [string]$PythonVersion = '3.13.14'
+    [string]$PythonVersion = '3.13.14',
+
+    # What to produce: the Windows installer, the Claude Desktop extension, or both.
+    [ValidateSet('All', 'Msi', 'Mcpb')]
+    [string]$Package = 'All'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -142,6 +146,9 @@ $pipArgs += @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-compi
 Invoke-Checked $hostPython[0] $pipArgs
 
 $embeddedPy = Join-Path $pyDir 'python.exe'
+# The libraries' own tests are dead weight, and their long paths can exceed MAX_PATH once installed.
+Get-ChildItem $sitePackages -Recurse -Directory -Filter 'tests' | Sort-Object { $_.FullName.Length } -Descending |
+    Remove-Item -Recurse -Force
 Step 'Pre-compiling dependencies'
 Invoke-Checked $embeddedPy @('-m', 'compileall', '-q', '-j', '0', '--invalidation-mode', 'unchecked-hash', $sitePackages)
 
@@ -152,14 +159,32 @@ try {
 }
 finally { Pop-Location }
 
-# ---------------------------------------------------------------- 4. license RTF for the installer UI
+# ---------------------------------------------------------------- 4. Claude Desktop extension (.mcpb)
+if ($Package -ne 'Msi') {
+    if (-not (Get-Command npx.cmd -ErrorAction SilentlyContinue)) { throw 'Node.js (npx) is required to pack the .mcpb. Use -Package Msi to skip it.' }
+    $mcpb = Join-Path $outDir "SolidPilot-$Version-x64.mcpb"
+    Step "Building extension $mcpb"
+    # The manifest only belongs in the extension, so it is removed again before the MSI is built.
+    $manifest = Join-Path $appDir 'manifest.json'
+    $ignore = Join-Path $appDir '.mcpbignore'
+    try {
+        $json = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'assets\manifest.json')).Replace('"version": "0.0.0"', "`"version`": `"$Version`"")
+        [IO.File]::WriteAllText($manifest, $json)
+        [IO.File]::WriteAllText($ignore, "/tools/`n")      # register-claude.ps1 is for the MSI only
+        Invoke-Checked 'npx.cmd' @('-y', '@anthropic-ai/mcpb@2.1.2', 'pack', $appDir, $mcpb) | Select-Object -Last 12
+    }
+    finally { Remove-Item $manifest, $ignore -ErrorAction SilentlyContinue }
+}
+if ($Package -eq 'Mcpb') { return }
+
+# ---------------------------------------------------------------- 5. license RTF for the installer UI
 $lic = [IO.File]::ReadAllText((Join-Path $repo 'LICENSE'))
 $lic = $lic.Replace('\', '\\').Replace('{', '\{').Replace('}', '\}')
 $lic = ($lic -replace "`r?`n", "\par`r`n")
 $rtf = "{\rtf1\ansi\deff0{\fonttbl{\f0 Consolas;}}\fs16`r`n$lic`r`n}"
 [IO.File]::WriteAllText((Join-Path $stageDir 'license.rtf'), $rtf, [Text.Encoding]::ASCII)
 
-# ---------------------------------------------------------------- 5. MSI
+# ---------------------------------------------------------------- 6. MSI
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw 'The .NET SDK (dotnet) is required to run WiX.' }
 Step "Building MSI $Version"
 Invoke-Checked 'dotnet' @('build', (Join-Path $PSScriptRoot 'SolidPilot.wixproj'), '-c', 'Release', '-nologo',

@@ -1,0 +1,22 @@
+{
+  "manifest_version": "0.3",
+  "name": "solidpilot",
+  "display_name": "SolidPilot for SolidWorks",
+  "version": "0.0.0",
+  "description": "Lets Claude model parts, assemblies and drawings in SolidWorks.",
+  "long_description": "Connects Claude Desktop to SolidWorks (2024 or newer) on the same Windows PC. Everything it needs is bundled, including Python. It starts its local execution server, and SolidWorks, when needed.",
+  "author": { "name": "FlightLevel", "url": "https://github.com/FlightLevel" },
+  "repository": { "type": "git", "url": "https://github.com/FlightLevel/mcp-server-solidworks" },
+  "license": "AGPL-3.0",
+  "keywords": ["solidworks", "cad"],
+  "server": {
+    "type": "binary",
+    "entry_point": "python/python.exe",
+    "mcp_config": {
+      "command": "${__dirname}/python/python.exe",
+      "args": ["-B", "${__dirname}/adapters/claude/server.py"]
+    }
+  },
+  "tools_generated": true,
+  "compatibility": { "platforms": ["win32"] }
+}

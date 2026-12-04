@@ -13,7 +13,8 @@ SolidWorks is **not** required. You need:
   The .NET Framework 4.8 reference assemblies come from NuGet.
 - The **.NET SDK** 6 or newer (`dotnet`). WiX Toolset 5 is restored from NuGet automatically.
 - **Python 3** with pip (only used to download the Windows wheels).
-- Internet access (NuGet, PyPI, python.org).
+- **Node.js** (only to pack the `.mcpb` extension; skip it with `-Package Msi`).
+- Internet access (NuGet, PyPI, python.org, npm).
 - The three SolidWorks interop DLLs, copied from `<SolidWorks 2024 install>\api\redist\` on any
   SolidWorks machine into `installer/interop/` (git-ignored):
   - `SolidWorks.Interop.sldworks.dll`
@@ -34,6 +35,7 @@ SolidWorks is **not** required. You need:
 | `-Version` | MSI version `major.minor.build`. Raise it for every release so upgrades replace the old install. |
 | `-ServerBinDir` | Package an already-built execution server folder instead of building it (no interop needed). |
 | `-PythonVersion` | Embedded Python to bundle (default `3.13.14`; the zip's SHA-256 is pinned in the script). |
+| `-Package` | `All` (default), `Msi` or `Mcpb`. |
 
 The script builds the server (Release), stages everything under `installer\out\stage`, runs a smoke
 test that imports the whole adapter with the bundled Python, then runs WiX. Downloads are cached in
@@ -52,6 +54,13 @@ test that imports the whole adapter with the bundled Python, then runs WiX. Down
 
 The adapter starts the execution server by itself on the first tool call. Users restart Claude
 Desktop after installing.
+
+## Claude Desktop extension (.mcpb)
+
+The build also writes `installer/out/SolidPilot-<version>-x64.mcpb`, with the same contents as the MSI.
+Use it where an organization blocks local MCP servers: an owner uploads it under **Organization settings >
+Connectors > Desktop > Add custom extension**, then adds it to the team. Install either the MSI or the
+extension on a PC, not both, or Claude sees every tool twice.
 
 ## Distribution notes
 

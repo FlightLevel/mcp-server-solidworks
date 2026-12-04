@@ -9,13 +9,13 @@ embedded Python runtime with every dependency pre-installed. End users need only
 
 SolidWorks is **not** required. You need:
 
-- Visual Studio 2022 or Build Tools 2022 with the **.NET desktop development** workload (MSBuild and
-  the .NET Framework 4.8 targeting pack).
+- Visual Studio 2022 or Build Tools 2022 with the **.NET desktop development** workload (MSBuild).
+  The .NET Framework 4.8 reference assemblies come from NuGet.
 - The **.NET SDK** 6 or newer (`dotnet`). WiX Toolset 5 is restored from NuGet automatically.
 - **Python 3** with pip (only used to download the Windows wheels).
 - Internet access (NuGet, PyPI, python.org).
 - The three SolidWorks interop DLLs, copied from `<SolidWorks 2024 install>\api\redist\` on any
-  SolidWorks machine into one folder:
+  SolidWorks machine into `installer/interop/` (git-ignored):
   - `SolidWorks.Interop.sldworks.dll`
   - `SolidWorks.Interop.swconst.dll`
   - `SolidWorks.Interop.swpublished.dll`
@@ -25,12 +25,12 @@ SolidWorks is **not** required. You need:
 ## Build
 
 ```powershell
-.\installer\build.ps1 -InteropDir C:\sw2024-interop -Version 1.0.0
+.\installer\build.ps1 -Version 1.0.0
 ```
 
 | Parameter | Meaning |
 |---|---|
-| `-InteropDir` | Folder with the three interop DLLs. |
+| `-InteropDir` | Folder with the three interop DLLs (default `installer/interop`). |
 | `-Version` | MSI version `major.minor.build`. Raise it for every release so upgrades replace the old install. |
 | `-ServerBinDir` | Package an already-built execution server folder instead of building it (no interop needed). |
 | `-PythonVersion` | Embedded Python to bundle (default `3.13.14`; the zip's SHA-256 is pinned in the script). |

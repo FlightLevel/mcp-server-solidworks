@@ -8,17 +8,16 @@
      runtime with all dependencies pre-installed (end users need no Python of their own).
   3. Packages everything with WiX Toolset 5 (restored from NuGet; nothing to install).
 
-  Build machine needs: Visual Studio 2022 / Build Tools with the .NET desktop workload (MSBuild +
-  .NET Framework 4.8 targeting pack), the .NET SDK (6 or newer, for WiX), Python 3.x with pip (only
-  used to download wheels), and internet access. SolidWorks itself is NOT needed.
+  Build machine needs: Visual Studio 2022 / Build Tools with the .NET desktop workload (MSBuild),
+  the .NET SDK (6 or newer, for WiX), Python 3.x with pip (only used to download wheels), and internet access. SolidWorks itself is NOT needed.
 
 .EXAMPLE
-  .\installer\build.ps1 -InteropDir C:\sw2024-interop -Version 1.0.0
+  .\installer\build.ps1 -Version 1.0.0
 #>
 param(
     # Folder holding SolidWorks.Interop.sldworks.dll, .swconst.dll and .swpublished.dll
-    # (copied from <SolidWorks 2024 install>\api\redist).
-    [string]$InteropDir,
+    # (copied from <SolidWorks 2024 install>\api\redist). Default: installer\interop (git-ignored).
+    [string]$InteropDir = (Join-Path $PSScriptRoot 'interop'),
 
     # MSI version: major.minor.build (each part numeric; major/minor < 256).
     [string]$Version = '1.0.0',
@@ -71,7 +70,7 @@ if ($ServerBinDir) {
     Step "Using prebuilt execution server: $serverBin"
 }
 else {
-    if (-not $InteropDir) { throw 'Pass -InteropDir <folder with the 3 SolidWorks.Interop.*.dll files> (or -ServerBinDir).' }
+    if (-not (Test-Path $InteropDir)) { throw "Put the 3 SolidWorks.Interop.*.dll files in $InteropDir, or pass -InteropDir / -ServerBinDir." }
     $InteropDir = (Resolve-Path $InteropDir).Path
     foreach ($dll in 'SolidWorks.Interop.sldworks.dll', 'SolidWorks.Interop.swconst.dll', 'SolidWorks.Interop.swpublished.dll') {
         if (-not (Test-Path (Join-Path $InteropDir $dll))) { throw "Missing $dll in $InteropDir" }

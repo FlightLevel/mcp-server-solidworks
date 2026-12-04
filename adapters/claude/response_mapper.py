@@ -2,17 +2,19 @@
 Maps execution/solidworks ExecutionResponse payloads to MCP tool result strings.
 
 COMPLETED → success text with state summary
-FAILED    → raises RuntimeError (the SDK surfaces this as isError=True)
+FAILED    → raises ToolFailure (the SDK surfaces this as isError=True)
 DUPLICATE → success text noting idempotent result
 """
 import json
+
+from errors import ToolFailure
 
 
 def map_response(response: dict) -> str:
     """
     Convert an ExecutionResponse dict into a MCP-compatible result string.
 
-    Raises RuntimeError for FAILED responses so the SDK marks the call as an error.
+    Raises ToolFailure for FAILED responses so the SDK marks the call as an error.
     """
     status = response.get("status")
 
@@ -40,9 +42,9 @@ def map_response(response: dict) -> str:
 
     if status == "FAILED":
         error = response.get("error") or {}
-        raise RuntimeError(
+        raise ToolFailure(
             f"CAD operation failed | code={error.get('code')} | "
             f"message={error.get('message')}"
         )
 
-    raise RuntimeError(f"Unknown execution response status: {status}")
+    raise ToolFailure(f"Unknown execution response status: {status}")

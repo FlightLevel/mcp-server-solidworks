@@ -3,6 +3,7 @@ import subprocess
 import threading
 import time
 import httpx
+from errors import ToolError
 from config import (
     EXECUTE_ENDPOINT,
     STATE_ENDPOINT,
@@ -17,7 +18,7 @@ from config import (
 from adapter_log import write as _log
 
 
-class ExecutionLayerError(Exception):
+class ExecutionLayerError(ToolError):
     """Raised when the execution layer returns an unexpected HTTP error."""
     pass
 

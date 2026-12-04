@@ -187,7 +187,7 @@ To build a distributable `.msi` (bundles the server, the adapter and its own Pyt
 Claude Desktop), see [installer/README.md](installer/README.md):
 
 ```
-.\installer\build.ps1 -InteropDir C:\sw2024-interop -Version 1.0.0
+.\installer\build.ps1 -Version 1.0.0
 ```
 
 ### Requirements

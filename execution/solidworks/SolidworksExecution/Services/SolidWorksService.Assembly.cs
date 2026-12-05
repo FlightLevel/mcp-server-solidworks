@@ -400,18 +400,25 @@ namespace SolidworksExecution.Services
             out string errCode, out string errMsg)
         {
             errCode = null; errMsg = null;
-            var comp = FindComponentByName(asm, componentName);
-            if (comp == null)
+            bool own = string.IsNullOrEmpty(componentName) && kind == "plane"; // the assembly's own planes
+            var comp = own ? null : FindComponentByName(asm, componentName);
+            if (comp == null && !own)
             {
                 errCode = "COMPONENT_NOT_FOUND";
                 errMsg = $"No top-level component named '{componentName}'.";
                 return null;
             }
+            if (kind == "plane")
+            {
+                var plane = PlaneFeature(asm as IModelDoc2, comp, index);
+                if (plane == null) { errCode = "ENTITY_NOT_FOUND"; errMsg = $"Plane index {index} not found (0 = Front, 1 = Top, 2 = Right)."; }
+                return plane;
+            }
             bool faces = kind == "face";
             if (!faces && kind != "edge")
             {
                 errCode = "UNSUPPORTED_ENTITY_KIND";
-                errMsg = $"Entity kind '{kind}' is not supported yet (face|edge). Datum-plane mates are a recorded gap.";
+                errMsg = $"Entity kind '{kind}' is not supported (face|edge|plane).";
                 return null;
             }
             int idx = 0;
@@ -666,11 +673,14 @@ namespace SolidworksExecution.Services
                 // Preload the component document (required by AddComponent5), then restore the
                 // assembly as active — OpenDoc6 activates what it opens.
                 int e1 = 0, w1 = 0;
-                var partDoc = _solidWorks.OpenDoc6(filePath, (int)swDocumentTypes_e.swDocPART,
+                var partDoc = _solidWorks.OpenDoc6(filePath,
+                    (int)(filePath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase) ? swDocumentTypes_e.swDocASSEMBLY : swDocumentTypes_e.swDocPART),
                     (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "", ref e1, ref w1) as IModelDoc2;
                 if (partDoc == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "OPEN_FAILED", $"Could not preload '{filePath}' (errors={e1}).");
+                // AddComponent5 matches loaded documents by exact path, so use SolidWorks' own spelling of it.
+                if (!string.IsNullOrEmpty(partDoc.GetPathName())) filePath = partDoc.GetPathName();
                 string partTitle = partDoc.GetTitle();
                 int actErr = 0;
                 _solidWorks.ActivateDoc3(asmTitle, false, 1 /* swDontRebuildActiveDoc */, ref actErr);
@@ -828,7 +838,7 @@ namespace SolidworksExecution.Services
                 string bComp = p?.Value<string>("b_component");
                 string bKind = (p?.Value<string>("b_kind") ?? "face").ToLowerInvariant();
                 int bIndex = p?.Value<int?>("b_index") ?? -1;
-                if (string.IsNullOrEmpty(aComp) || string.IsNullOrEmpty(bComp) || aIndex < 0 || bIndex < 0)
+                if ((string.IsNullOrEmpty(aComp) && aKind != "plane") || (string.IsNullOrEmpty(bComp) && bKind != "plane") || aIndex < 0 || bIndex < 0)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
                         "a_component/a_index and b_component/b_index are required (indices from analyze_assembly(faces|edges, component=...)).");
@@ -848,11 +858,8 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, "side B: " + errMsg);
 
                 modelDoc.ClearSelection2(true);
-                var selMgr = modelDoc.SelectionManager as ISelectionMgr;
-                var sd = selMgr?.CreateSelectData();
-                if (sd != null) sd.Mark = 1; // mate entities carry mark 1
-                bool selA = ((IEntity)entA).Select4(true, sd);
-                bool selB = ((IEntity)entB).Select4(true, sd);
+                bool selA = SelectMateEntity(modelDoc, entA, 1); // mate entities carry mark 1
+                bool selB = SelectMateEntity(modelDoc, entB, 1);
                 if (!selA || !selB)
                 {
                     modelDoc.ClearSelection2(true);

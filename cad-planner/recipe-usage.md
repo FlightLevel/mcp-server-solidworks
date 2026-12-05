@@ -87,8 +87,13 @@ original — these rules replace the readback discipline there. C1–C5 still ap
   has no second direction).
 - **Know what is NOT expressible** (state it, don't improvise a lookalike): sweep/revolve/loft
   are BOSS-only; no shell/draft/dome/wrap/hole-wizard/thread; `linear_pattern` is
-  single-direction (+`flip`); mirror planes are canonical datums only. If the intent needs one
-  of these, report the gap (C5).
+  single-direction (+`flip`); mirror planes are canonical datums only. Build the rest with the
+  graph, then add these with the low-level tools: `extrude_feature(cut=True)`, `add_face_feature`,
+  `hole_wizard`, `add_cosmetic_thread`, `create_pattern`, `add_reference_plane`. No tool does wrap,
+  text, split line or surfaces: report that gap (C5).
+- **Hand the part over editable.** After the build is verified, run `fully_define_sketches`: graph
+  sketches are fixed coordinates, which a human engineer cannot drive. Use `hole_wizard` for every
+  fastener hole (never a plain cut), and `manage_equations` for dimensions that must stay related.
 - **Self-verify without an original:** before submitting, COMPUTE the expected outcome from
   intent — volume by hand (πr²·L for a swept tube, π·a·b·h for an elliptic prism,
   plate−n·holes for patterns), face/edge counts, CG shifts for asymmetric removals. After

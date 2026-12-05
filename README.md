@@ -49,7 +49,7 @@ flowchart TD
     U(["User + AI client<br/>Claude · OpenClaw · OpenAI · local LLM"])
 
     subgraph ADAPT["adapters/* — MCP bridge · MCP BOUNDARY = top"]
-        LOW["38 low-level tools<br/>sketch · extrude · sheet-metal · drawing · assembly · analyze"]
+        LOW["54 low-level tools<br/>sketch · extrude · sheet-metal · drawing · assembly · analyze"]
         RIR["rebuild_from_ir · save_analysis · compare_parts/assemblies"]
         SFG["submit_feature_graph<br/>forward single tool"]
     end
@@ -104,7 +104,7 @@ The `adapters/` layer is provider-specific and replaceable. Because the executio
 
 ## Tool List
 
-The system currently exposes **47 tools** for *doing* and **13 MCP resources** for *reading* — the recipe is served through BOTH `get_recipe(section)` and `recipe://usage/*`, because MCP resources sit in the client's action space and not every host lets a model reach one. A contract test keeps both surfaces honest — the adapter against the execution contract, and every resource URI mentioned in the adapter against what is actually registered (see [CONTRIBUTING.md](CONTRIBUTING.md)). Most tools are low-level CAD operations; a few (`save_analysis`, `rebuild_from_ir`, `submit_feature_graph`, `compare_parts`, `compare_assemblies`) drive the analysis / IR round-trip described below. All lengths are in meters (SolidWorks internal units).
+The system currently exposes **63 tools** for *doing* and **13 MCP resources** for *reading* — the recipe is served through BOTH `get_recipe(section)` and `recipe://usage/*`, because MCP resources sit in the client's action space and not every host lets a model reach one. A contract test keeps both surfaces honest — the adapter against the execution contract, and every resource URI mentioned in the adapter against what is actually registered (see [CONTRIBUTING.md](CONTRIBUTING.md)). Most tools are low-level CAD operations; a few (`save_analysis`, `rebuild_from_ir`, `submit_feature_graph`, `compare_parts`, `compare_assemblies`) drive the analysis / IR round-trip described below. All lengths are in meters (SolidWorks internal units).
 
 The **resources** carry the rule set and the contracts, not behaviour: `recipe://usage/index` plus one static `recipe://usage/<section>` per rule section, and `schema://feature-graph` + `schema://analysis-artifact`. The split is deliberate — a tool's description is paid on every single turn whether or not it is used, while a resource body costs only when read, so near-static reference material belongs on the resource side.
 
@@ -124,12 +124,26 @@ The **resources** carry the rule set and the contracts, not behaviour: `recipe:/
 - `add_dimension` — adds a dimension to the sketch.
 
 ### Feature and solid modeling
-- `extrude_feature` — boss, cut, revolve, sweep, loft.
+- `extrude_feature` — boss, cut, revolve, sweep, loft (the last three can also cut).
 - `add_edge_feature` — fillet or chamfer on a solid edge (chamfer: distance-angle at any angle, or distance-distance).
 - `create_rib` — rib feature from an open sketch profile.
 - `add_reference_geometry` — reference plane, axis, or point.
-- `create_pattern` — linear or circular pattern.
+- `create_pattern` — linear (one or two directions), circular or mirror pattern.
 - `sheet_metal_feature` — sheet metal: base_flange, edge_flange (incl. custom-profile flanges), sketched_bend, flat_pattern.
+
+### Handing a design to an engineer
+*(Compiled against the SolidWorks 2024 API; not yet verified on a live SolidWorks.)*
+- `constrain_sketch` — relations and driving dimensions; `fully_define_sketches` — fully defines a part's sketches.
+- `reference_model_edges` — Convert / Offset Entities, linked to the model.
+- `hole_wizard` — clearance, drilled, tapped, counterbored and countersunk standard holes; `add_cosmetic_thread`.
+- `add_face_feature` — shell, draft, dome; `add_reference_plane` — angled, 3-point and mid planes, cylinder axes.
+- `manage_equations`, `manage_configurations`, `undo`.
+- `add_advanced_mate` — limit, gear, rack and pinion, screw, slot, cam, width and symmetric mates.
+- `check_interference`, `replace_component`.
+
+### Seeing and unblocking SolidWorks
+- `session_status` — what SolidWorks is doing and any dialog waiting for an answer; `answer_dialog` presses its button.
+- `capture_view` — a picture of the model or the SolidWorks window.
 
 ### Editing
 - `modify_dimension` — changes the value of a named dimension (the basis for variants).

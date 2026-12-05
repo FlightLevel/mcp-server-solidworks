@@ -198,7 +198,9 @@ def _plan_node(port, node, state_version, node_features):
             return lowering.lower_sketch(node, face_index=face_index)
         offset = float(ref.get("offset") or 0.0)
         face_index = None
-        if offset != 0.0:
+        # `on_face: false` keeps the sketch on its own plane: it then survives edits to that face, and
+        # the face search (slow on detailed vendor models) is skipped.
+        if offset != 0.0 and ref.get("on_face", True):
             # Face preference (2026-07-05): sketch ON an existing face at that plane when one
             # exists — matches original authoring; a scaffolding plane only as the fallback.
             face_index = resolve_face_on_plane(port, state_version,

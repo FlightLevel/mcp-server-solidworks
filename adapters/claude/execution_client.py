@@ -1,15 +1,18 @@
 import os
+import re
 import subprocess
 import threading
 import time
 import httpx
 from errors import ToolError
 from config import (
+    EXECUTION_BASE_URL,
     EXECUTE_ENDPOINT,
     STATE_ENDPOINT,
     HEALTH_ENDPOINT,
     ENSURE_ENDPOINT,
     HTTP_TIMEOUT,
+    TOOL_WAIT,
     ENSURE_TIMEOUT,
     CONNECT_TIMEOUT,
     EXECUTION_EXE_PATH,
@@ -201,13 +204,67 @@ def get_state() -> int:
     return sv
 
 
-def call_tool(tool_name: str, operation_id: str, state_version: int, params: dict) -> dict:
+_PATH_PARAMS = ("file_path", "template_path", "model_path", "file_path_base")
+
+
+def local_path(path: str) -> str:
+    """The path as SolidWorks needs it: no quotes, `~` and %VARS% expanded, backslashes."""
+    path = os.path.expandvars(os.path.expanduser(path.strip().strip('"')))
+    return path.replace("/", "\\") if re.match(r"[A-Za-z]:|//|\\\\", path) else path
+
+
+def server_request(method: str, path: str, json: dict | None = None) -> dict:
+    """Call one of the endpoints that answer even while SolidWorks is busy or blocked by a dialog."""
+    def _do():
+        with _http_client(timeout=10.0) as client:
+            return client.request(method, EXECUTION_BASE_URL + path, json=json)
+
+    try:
+        response = _request_with_autostart(_do, path)
+        response.raise_for_status()
+    except httpx.HTTPError as ex:
+        raise ExecutionLayerError(f"The execution server did not answer {path}: {ex}")
+    return response.json()
+
+
+def describe_dialogs(dialogs: list) -> str:
+    return " || ".join(
+        f"dialog id={d['id']} title='{d['title']}' text='{' '.join(d['text'])}' buttons={d['buttons']}"
+        for d in dialogs)
+
+
+def _await_result(tool_name: str, operation_id: str, started: float, wait: float) -> dict:
+    """The HTTP call timed out but SolidWorks is still working: collect the result when it is ready."""
+    while True:
+        op = server_request("GET", f"/operation/{operation_id}")
+        dialogs = server_request("GET", "/session")["dialogs"]
+        if op["status"] == "DONE" and op["response"]:
+            return op["response"]
+        if op["status"] != "RUNNING":
+            raise ExecutionLayerError(f"{tool_name} timed out: {op.get('error') or 'its result is not available'}")
+        if dialogs:
+            raise ExecutionLayerError(
+                f"{tool_name} is paused: SolidWorks is waiting for an answer. {describe_dialogs(dialogs)} "
+                "Answer it now with answer_dialog, without asking the user. Do not repeat the call: it continues "
+                f"after that (session_status operation_id={operation_id}).")
+        if time.monotonic() - started > wait:
+            raise ExecutionLayerError(
+                f"{tool_name} is still running in SolidWorks after {wait:.0f}s; it has NOT failed. Do not repeat "
+                f"it. Check on it with session_status operation_id={operation_id}.")
+        time.sleep(1.0)
+
+
+def call_tool(tool_name: str, operation_id: str, state_version: int, params: dict,
+              wait: float = TOOL_WAIT) -> dict:
     """
     POST /api/tool/execute on the solidworks-execution layer.
 
     Returns the parsed JSON response body on HTTP 200.
     Raises ExecutionLayerError on HTTP 400 or unexpected status codes.
     """
+    params = {k: local_path(v) if k in _PATH_PARAMS and isinstance(v, str) else v
+              for k, v in params.items()}
+    started = time.monotonic()
     payload = {
         "operationId": operation_id,
         "tool": tool_name,
@@ -224,10 +281,8 @@ def call_tool(tool_name: str, operation_id: str, state_version: int, params: dic
     try:
         response = _request_with_autostart(_do, tool_name)
     except httpx.TimeoutException:
-        _log(f"<- {tool_name} TIMEOUT after {HTTP_TIMEOUT}s")
-        raise ExecutionLayerError(
-            f"Request to solidworks-execution timed out after {HTTP_TIMEOUT}s."
-        )
+        _log(f"<- {tool_name} still running after {HTTP_TIMEOUT}s")
+        return _await_result(tool_name, operation_id, started, wait)
 
     if response.status_code == 400:
         body = response.json()

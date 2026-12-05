@@ -17,6 +17,11 @@ STATE_ENDPOINT = f"{EXECUTION_BASE_URL}/api/tool/state"
 HEALTH_ENDPOINT = f"{EXECUTION_BASE_URL}/health"
 ENSURE_ENDPOINT = f"{EXECUTION_BASE_URL}/ensure_ready"
 HTTP_TIMEOUT = float(os.getenv("HTTP_TIMEOUT", "30"))
+# A call that outlives HTTP_TIMEOUT is still running in SolidWorks, so keep asking for its result until
+# this much time has passed in total. MCP clients commonly give up at 60 s, hence 50 for a direct call; a
+# feature-graph step gets longer, because giving up there abandons the rest of the build.
+TOOL_WAIT = float(os.getenv("TOOL_WAIT", "50"))
+GRAPH_STEP_WAIT = float(os.getenv("GRAPH_STEP_WAIT", "240"))
 # ensure_ready may cold-launch SolidWorks, which can take tens of seconds — give it room.
 ENSURE_TIMEOUT = float(os.getenv("ENSURE_TIMEOUT", "120"))
 # The CONNECT phase gets its own budget, deliberately NOT derived from the timeouts above.

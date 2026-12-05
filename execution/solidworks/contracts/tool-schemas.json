@@ -125,7 +125,10 @@
     "reverse": "boolean (boss/cut — flip feature direction; needed for a cut/boss sketched on a part face where material is on the opposite side)",
     "through": "boolean (boss/cut — through-all end condition; depth ignored)",
     "up_to_face_index": "integer (optional, default -1 = off; boss/cut — >= 0 selects the UP-TO-SURFACE end condition terminating exactly on that model face; index from analyze_model(faces), same enumeration as create_sketch face_index; depth ignored. The face is append-selected with Mark=1, the FeatureExtrusion3/FeatureCut4 end-condition reference mark)",
-    "mid_plane": "boolean (optional, default false; boss/cut — swEndCondMidPlane: extrudes SYMMETRICALLY about the sketch plane, depth = TOTAL width; conflicts with through/up_to_face_index)"
+    "mid_plane": "boolean (optional, default false; boss/cut — swEndCondMidPlane: extrudes SYMMETRICALLY about the sketch plane, depth = TOTAL width; conflicts with through/up_to_face_index)",
+    "cut": "boolean (default false)",
+    "guide_curves": "string (default \"[]\")",
+    "twist_angle": "number (default 0.0)"
    }
   },
   "output": "→ see execution-response.json"
@@ -440,14 +443,17 @@
     "count": "integer (number of instances including seed, default 2)",
     "direction": "string (linear only — 'X', 'Y', or 'Z', default 'X')",
     "flip": "boolean (linear only, default false — pattern toward the NEGATIVE axis; FeatureLinearPattern3's FlipDir1, exposed v0.7.0)",
-    "count2": "integer (linear only — accepted but NON-FUNCTIONAL: no second-direction entity is wired to FeatureLinearPattern3 (recorded gap, 2026-07-16); compose a grid as a pattern OF a pattern instead. Default 1)",
-    "spacing2": "number (linear only — see count2: non-functional until D2 is wired, default 0.01)",
+    "count2": "integer (linear only — instances in the second direction, default 1 = off)",
+    "spacing2": "number (linear only — second-direction spacing in meters, default 0.01)",
     "axis_name": "string (circular only — reference axis name, e.g. 'Axis1')",
     "angle": "number (circular only — degrees; with equal_spacing=true this is the TOTAL spread (use 360 for a full ring), with equal_spacing=false it is the angle BETWEEN adjacent instances)",
     "equal_spacing": "boolean (circular only, default true — true: angle=total spread, evenly divided; false: angle=per-instance spacing, may wrap/overlap)",
     "features_json": "string (mirror only — JSON array of feature tree names to mirror, e.g. '[\"Edge-Flange1\",\"Sketched Bend2\"]'; ADR-022 JSON-string idiom)",
     "plane": "string (mirror only — mirror plane name; canonical English default-plane names resolve on any localization; default 'Right Plane')",
-    "geometry_pattern": "boolean (mirror only, default false — true mirrors geometry without solving each feature)"
+    "geometry_pattern": "boolean (mirror only, default false — true mirrors geometry without solving each feature)",
+    "direction2": "string (default \"\"; one of '', 'X', 'Y', 'Z')",
+    "flip2": "boolean (default false)",
+    "mirror_face_index": "integer (default -1)"
    }
   },
   "output": "→ see execution-response.json — created pattern feature name in CadState.Features[0]"
@@ -641,10 +647,10 @@
     "flip": "boolean (optional, default false)",
     "value": "number (optional - METERS for distance, DEGREES for angle)",
     "a_component": "string (required - side A component Name2)",
-    "a_kind": "string (optional, default 'face'): 'face' | 'edge'",
+    "a_kind": "string (optional, default 'face'): 'face' | 'edge' | 'plane' (index 0/1/2 = Front/Top/Right; empty component = the assembly's own planes)",
     "a_index": "integer (required - side A entity index)",
     "b_component": "string (required - side B component Name2)",
-    "b_kind": "string (optional, default 'face'): 'face' | 'edge'",
+    "b_kind": "string (optional, default 'face'): 'face' | 'edge' | 'plane' (index 0/1/2 = Front/Top/Right; empty component = the assembly's own planes)",
     "b_index": "integer (required - side B entity index)"
    }
   },
@@ -673,5 +679,219 @@
    }
   },
   "output": "-> see execution-response.json - Features = [file name, 'body_name=<source body name>' when available]"
+ },
+ "constrain_sketch": {
+  "description": "Add relations and driving dimensions to the ACTIVE sketch (edit_sketch opens an existing one). References: 's3' segment 3, 's3.start' / 's3.end' / 's3.center' its points, 'p2' sketch point 2 (order of analyze_model(sketch)), 'e5' model edge 5 (analyze_model(edges)), 'origin'. relations: JSON array, e.g. '[{\"type\":\"tangent\",\"entities\":[\"s0\",\"s1\"]}]'. Types: horizontal, vertical, horizontal_points, vertical_points, coincident, merge, concentric, coradial, collinear, parallel, perpendicular, tangent, equal, midpoint, symmetric (two entities and a centerline), pierce, fix. dimensions: JSON array, e.g. '[{\"type\":\"smart\",\"entities\":[\"s0\"],\"value\":0.05,\"name\":\"Width\"}]'. Types: smart, horizontal, vertical, radius, diameter, angle. value: METERS (DEGREES for angle); omit it to keep the current size. text_dx / text_dy (meters) move the label. Returns the sketch status plus a note for anything that could not be added.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "relations": "string (default \"[]\")",
+    "dimensions": "string (default \"[]\")"
+   }
+  },
+  "output": "→ see execution-response.json"
+ },
+ "fully_define_sketches": {
+  "description": "Make a part's sketches fully defined: infer relations and dimension the rest from the origin, so an engineer can edit the part by changing dimensions. Run it after a build is verified, before handing over. sketches: JSON array of sketch names ('[]' = all 2D sketches). infer_equal: also add equal and midpoint relations, which can tie together sizes that only happen to match.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "sketches": "string (default \"[]\")",
+    "infer_equal": "boolean (default false)"
+   }
+  },
+  "output": "→ see execution-response.json"
+ },
+ "reference_model_edges": {
+  "description": "Create sketch geometry in the ACTIVE sketch that stays linked to the model (Convert / Offset Entities). edge_indices: JSON array from analyze_model(edges); or face_index for a face's whole outline (inner_loops=True adds its holes, convert only). offset: METERS, for mode='offset'; negative flips the side.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "mode": "string (default \"convert\"; one of 'convert', 'offset')",
+    "edge_indices": "string (default \"[]\")",
+    "face_index": "integer (default -1)",
+    "inner_loops": "boolean (default false)",
+    "offset": "number (default 0.0)"
+   }
+  },
+  "output": "→ see execution-response.json"
+ },
+ "hole_wizard": {
+  "description": "Add real Hole Wizard holes. Use this, not a plain cut, for every fastener hole: drawings can call it out. size: exactly as the Hole Wizard lists it, e.g. 'M6' (clearance, counterbore), 'M6x1.0' (tapped), '1/4-20'. face_index: planar face from analyze_model(faces). positions: JSON array of hole centres on that face, '[[x,y,z], ...]' in METERS, model coordinates.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "hole_type": "string (required; one of 'clearance', 'drill', 'tapped', 'counterbore', 'countersink')",
+    "size": "string (required)",
+    "face_index": "integer (required)",
+    "positions": "string (required)",
+    "standard": "string (default \"ansi_metric\"; one of 'ansi_inch', 'ansi_metric', 'iso')",
+    "depth": "number (default 0.0) — Hole depth in METERS (0 = through all)",
+    "thread_depth": "number (default 0.0) — Tapped: thread depth in METERS (0 = standard)"
+   }
+  },
+  "output": "→ see execution-response.json"
+ },
+ "add_cosmetic_thread": {
+  "description": "Add a cosmetic thread to a shaft or hole. edge_index: the circular edge where the thread starts, from analyze_model(edges). callout: the drawing text, e.g. 'M8x1.25'. For a tapped hole use hole_wizard.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "edge_index": "integer (required)",
+    "diameter": "number (required) — METERS: minor diameter on a shaft, major in a hole",
+    "depth": "number (default 0.0) — Thread length in METERS (0 = through)",
+    "callout": "string (default \"\")"
+   }
+  },
+  "output": "→ see execution-response.json"
+ },
+ "add_face_feature": {
+  "description": "Shell, draft or dome a part by its faces (indices from analyze_model(faces), as a JSON array). shell: face_indices are the faces to REMOVE ('[]' = closed hollow); reverse=True thickens outward. draft: face_indices are drafted from neutral_plane (a plane name) or neutral_face_index. dome: face_indices are domed; reverse=True makes it concave.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "feature_type": "string (required; one of 'shell', 'draft', 'dome')",
+    "value": "number (required) — Shell thickness / dome height in METERS, draft in DEGREES",
+    "face_indices": "string (default \"[]\")",
+    "reverse": "boolean (default false)",
+    "neutral_plane": "string (default \"\")",
+    "neutral_face_index": "integer (default -1)"
+   }
+  },
+  "output": "→ see execution-response.json"
+ },
+ "add_reference_plane": {
+  "description": "Reference geometry that add_reference_geometry can't make. angled: at `angle` DEGREES (negative flips) from plane (or one face), hinged on axis_name or edge_index. three_points: through three model vertices, points='[[x,y,z],[x,y,z],[x,y,z]]' in METERS. midplane: halfway between two faces. cylinder_axis: the axis of one cylindrical face. Face indices come from analyze_model(faces). Returns the new feature's name.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "type": "string (required; one of 'angled', 'three_points', 'midplane', 'cylinder_axis')",
+    "plane": "string (default \"\")",
+    "face_indices": "string (default \"[]\")",
+    "axis_name": "string (default \"\")",
+    "edge_index": "integer (default -1)",
+    "angle": "number (default 0.0)",
+    "points": "string (default \"[]\")"
+   }
+  },
+  "output": "→ see execution-response.json"
+ },
+ "manage_equations": {
+  "description": "List, set or delete global variables and equations. name: a new global variable ('Width') or a dimension to drive ('D1@Sketch1'). expression: as typed in SolidWorks, in DOCUMENT units, e.g. '50mm' or '\"Width\" / 2'.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "action": "string (default \"list\"; one of 'list', 'set', 'delete')",
+    "name": "string (default \"\")",
+    "expression": "string (default \"\")"
+   }
+  },
+  "output": "→ see execution-response.json"
+ },
+ "manage_configurations": {
+  "description": "List, add, activate or delete configurations of the active document.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "action": "string (default \"list\"; one of 'list', 'add', 'activate', 'delete')",
+    "name": "string (default \"\")",
+    "description": "string (default \"\")"
+   }
+  },
+  "output": "→ see execution-response.json"
+ },
+ "undo": {
+  "description": "Undo the last SolidWorks actions in the active document. One tool call can be several undo steps, and the user's own edits count too, so check the result afterwards.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "steps": "integer (default 1)"
+   }
+  },
+  "output": "→ see execution-response.json"
+ },
+ "add_advanced_mate": {
+  "description": "Add a limit, mechanical or advanced mate to the ACTIVE assembly (add_mate does the standard ones). entities: JSON array of {\"component\":\"Gear-1\",\"kind\":\"face\",\"index\":3}; kind is face, edge or plane (plane index 0/1/2 = Front/Top/Right; component \"\" = the assembly's own). Two entities, except width (two slot faces, then two tab faces) and symmetric (two entities, then a plane). limit_distance / limit_angle: min_value and max_value (METERS / DEGREES); value = starting position. gear: cylindrical faces, ratio_a : ratio_b. rack_pinion: rack edge then pinion face, value = pitch diameter. screw: value = travel per revolution. slot: slot face and pin face. cam_follower: cam face then follower. reverse flips the direction of motion.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "mate_type": "string (required; one of 'limit_distance', 'limit_angle', 'gear', 'rack_pinion', 'screw', 'slot', 'cam_follower', 'width', 'symmetric')",
+    "entities": "string (required)",
+    "value": "number (default 0.0)",
+    "min_value": "number (default 0.0)",
+    "max_value": "number (default 0.0)",
+    "ratio_a": "number (default 1.0)",
+    "ratio_b": "number (default 1.0)",
+    "reverse": "boolean (default false)",
+    "alignment": "string (default \"closest\"; one of 'aligned', 'anti_aligned', 'closest')"
+   }
+  },
+  "output": "→ see execution-response.json"
+ },
+ "check_interference": {
+  "description": "Find overlapping parts in the ACTIVE assembly: which components, and the overlap volume in mm^3.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "include_touching": "boolean (default false)"
+   }
+  },
+  "output": "→ see execution-response.json"
+ },
+ "replace_component": {
+  "description": "Replace a top-level component (name from analyze_assembly(components)) with another file, keeping mates where possible. The new file needs a different file name.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "component": "string (required)",
+    "file_path": "string (required)",
+    "config": "string (default \"\")",
+    "all_instances": "boolean (default false)"
+   }
+  },
+  "output": "→ see execution-response.json"
+ },
+ "capture_view": {
+  "description": "A picture of the active model. 'window' shows the SolidWorks window or its open dialog instead, and works even while SolidWorks is blocked.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "view": "string (default \"current\"; one of 'current', 'front', 'back', 'left', 'right', 'top', 'bottom', 'isometric', 'window')"
+   }
+  },
+  "output": "→ see execution-response.json — result_geometry.png_base64. view='window' is served on GET /window_capture instead"
+ },
+ "session_status": {
+  "description": "What SolidWorks is doing right now, and any dialog waiting for an answer. Works while it is blocked. operation_id: also fetch the result of a call that was reported as still running.",
+  "input": {
+   "params": {
+    "operation_id": "string (default \"\")"
+   }
+  },
+  "output": "Served directly on GET /session and GET /operation/{id} (no state_version); works while SolidWorks is busy or blocked"
+ },
+ "answer_dialog": {
+  "description": "Press a button in an open SolidWorks dialog (text and buttons come from session_status). Answer it yourself without asking the user: pick the button that continues the task without losing work, then say what you chose.",
+  "input": {
+   "params": {
+    "button": "string (required)",
+    "dialog_id": "string (default \"\")"
+   }
+  },
+  "output": "Served directly on POST /dialog (no state_version); works while SolidWorks is busy or blocked"
  }
 }

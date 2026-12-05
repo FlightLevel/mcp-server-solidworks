@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import inspect
 import json
@@ -8,9 +9,11 @@ from datetime import datetime, timezone
 from typing import Annotated, Literal, Optional
 from pydantic import Field
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Image
 from mcp.server.caching import CacheHint
 from mcp.server.mcpserver.exceptions import ResourceError
-from execution_client import call_tool, get_state, ensure_ready as _ensure_ready, ExecutionLayerError
+from execution_client import (call_tool, describe_dialogs, get_state, ensure_ready as _ensure_ready,
+                              ExecutionLayerError, local_path, server_request)
 from response_mapper import map_response
 from errors import ToolFailure
 # NOTE: pycompiler is reached via `from ir_execution_port import run_feature_graph` imported
@@ -24,7 +27,7 @@ from errors import ToolFailure
 # so valid selectors are never rejected. Editing this file requires reconnecting the
 # `solidworks` MCP server (no hot-reload — KNOWN-LIMITATIONS #4).
 
-# Every tool is registered with `structured_output=False`. All 46 return a `str`, so the
+# Every tool is registered with `structured_output=False`. All but capture_view return a `str`, so the
 # SDK's structured mirror is `{"result": "<the same string>"}` — the whole payload a second
 # time, for zero added information (measured: exactly 2.00x on both SDKs). Switching it off
 # halves the wire cost of every reader (the 33 KB `schema://feature-graph` read went over at
@@ -220,8 +223,8 @@ def insert_component(
     fixed: bool = False,
     transform_json: str = "[]",
 ) -> str:
-    """Insert a part file as a component of the ACTIVE assembly (open_new_assembly first).
-    file_path: the .SLDPRT to insert (meters for all coordinates).
+    """Insert a part or subassembly file as a component of the ACTIVE assembly (open_new_assembly first).
+    file_path: the .SLDPRT or .SLDASM to insert (meters for all coordinates).
     x/y/z: insertion point — used when transform_json is not given.
     transform_json: OPTIONAL full placement as a JSON array STRING of 13 numbers
         (3x3 rotation row-major + translation xyz + scale — exactly the layout
@@ -248,8 +251,8 @@ def add_mate(
     a_index: int,
     b_component: str,
     b_index: int,
-    a_kind: Literal["face", "edge"] = "face",
-    b_kind: Literal["face", "edge"] = "face",
+    a_kind: Literal["face", "edge", "plane"] = "face",
+    b_kind: Literal["face", "edge", "plane"] = "face",
     alignment: Literal["aligned", "anti_aligned", "closest"] = "closest",
     flip: bool = False,
     value: float = 0.0,
@@ -257,7 +260,8 @@ def add_mate(
     """Add a mate between two component entities in the ACTIVE assembly.
     Entity selection is INDEX-based (robust — coordinate picks miss real geometry): each side is
     (component name from analyze_assembly(components), kind 'face'|'edge', index from
-    analyze_assembly(faces|edges, component=...)).
+    analyze_assembly(faces|edges, component=...)). kind 'plane': index 0/1/2 = Front/Top/Right, and an empty
+    component means the assembly's own planes.
     value: METERS for distance mates, DEGREES for angle mates (ignored otherwise).
     alignment 'closest' lets SolidWorks pick the nearer solution; the mates reader reports the
     RESOLVED alignment afterwards.
@@ -482,6 +486,9 @@ def extrude_feature(
     through: bool = False,
     up_to_face_index: int = -1,
     mid_plane: bool = False,
+    cut: bool = False,
+    guide_curves: str = "[]",
+    twist_angle: float = 0.0,
 ) -> str:
     """Extrude/feature the active sketch profile.
     feature_type='boss' (default): solid extrusion, requires depth.
@@ -489,6 +496,8 @@ def extrude_feature(
     feature_type='revolve': solid of revolution — angle in DEGREES (default 360 = full revolve); axis defined by axis_x1/y1 to axis_x2/y2 (midpoint of that segment selects the centerline).
     feature_type='sweep': sweeps profile along a path — requires path_sketch (name of the path sketch).
     feature_type='loft': lofts through multiple profiles — requires profiles (JSON array of sketch names, e.g. '[\"Sketch1\",\"Sketch2\"]').
+    revolve/sweep/loft: cut=True removes material instead. sweep/loft: guide_curves = JSON array of guide
+        sketch names. sweep: twist_angle = total twist along the path in DEGREES.
     END CONDITION (boss/cut) — pick ONE; depth is required only for BLIND or mid_plane:
       through=True          through-all; depth ignored. Use it instead of guessing a depth.
       up_to_face_index >= 0 terminates exactly ON that model face (index from
@@ -518,6 +527,9 @@ def extrude_feature(
             "through": through,
             "up_to_face_index": up_to_face_index,
             "mid_plane": mid_plane,
+            "cut": cut,
+            "guide_curves": guide_curves,
+            "twist_angle": twist_angle,
         },
     )
 
@@ -1243,7 +1255,7 @@ def analyze_drawing(file_path: str, save_analysis: bool = True,
     save_analysis (default True): also write `<name>.analysis-v<version>.json` beside the source —
         a research artifact for cross-part study, versioned by the analyzer. Same version
         overwrites. You never need to read it back: this answer already carries everything in it."""
-    src = os.path.abspath(file_path)
+    src = os.path.abspath(local_path(file_path))
     if not os.path.exists(src):
         return f"FAILED | FILE_NOT_FOUND | {src}"
     ext = os.path.splitext(src)[1].lower()
@@ -1494,13 +1506,15 @@ def create_pattern(
     features_json: str = "[]",
     plane: str = "",
     geometry_pattern: bool = False,
+    direction2: Literal["", "X", "Y", "Z"] = "",
+    flip2: bool = False,
+    mirror_face_index: int = -1,
 ) -> str:
     """Create a linear, circular, or mirror feature pattern.
     pattern_type='linear': repeats feature_name along direction ('X', 'Y', or 'Z') with spacing (meters) and count instances.
         flip=True patterns toward the NEGATIVE axis (default False = positive).
         Direction maps to default planes: X→Right Plane normal, Y→Top Plane normal, Z→Front Plane normal.
-        KNOWN LIMIT: count2/spacing2 are accepted but the second direction has no D2 entity wired —
-        two-direction grids do NOT work in one call; compose a grid as a pattern OF a pattern instead.
+        Grid: count2 > 1 with spacing2, direction2 (default: the next axis) and flip2.
     pattern_type='circular': repeats feature_name around axis_name (reference axis, e.g. 'Axis1') with count instances.
         Create the axis first with add_reference_geometry(type='axis', ...).
         equal_spacing=True (default): angle is the TOTAL spread (use 360 for a full ring); count instances are
@@ -1514,7 +1528,8 @@ def create_pattern(
     pattern_type='mirror': mirrors one or more FEATURES about a plane. features_json = a JSON array of
         feature tree names, e.g. '["Edge-Flange1","Sketched Bend2"]' (feature_name works for a single
         feature). plane = the mirror plane name ('Right Plane' default; canonical English default-plane
-        names work on any localization, or a created reference plane's name). geometry_pattern=True
+        names work on any localization, or a created reference plane's name), or a planar face by
+        mirror_face_index. geometry_pattern=True
         mirrors the geometry without solving each feature (faster; default False = SW default).
         Round-trip: analyze_model(features) reports a MirrorPattern's mirror:{plane, features} — replay
         those values verbatim. feature_name/spacing/count/direction/axis params are ignored for mirror.
@@ -1538,6 +1553,9 @@ def create_pattern(
             "features_json": features_json,
             "plane": plane,
             "geometry_pattern": geometry_pattern,
+            "direction2": direction2,
+            "flip2": flip2,
+            "mirror_face_index": mirror_face_index,
         },
     )
 
@@ -2091,7 +2109,7 @@ def save_analysis(file_path: str) -> str:
         entity anchors) + assembly mass properties.
     Returns a token-frugal summary (artifact path + counts) — the artifact JSON stays on disk;
     read it from there when the full content is needed."""
-    src = os.path.abspath(file_path)
+    src = os.path.abspath(local_path(file_path))
     if not os.path.isfile(src):
         return f"FAILED | FILE_NOT_FOUND | {src}"
     is_assembly = src.lower().endswith(".sldasm")
@@ -2676,7 +2694,7 @@ def submit_feature_graph(graph: str, fresh_document: bool = True) -> str:
     and how far it got. CAD ops are NOT transactional — on failure partial geometry remains
     (reported, never hidden). The adapter resyncs state_version after every run, so subsequent
     normal tools keep working. Verify the result objectively (analyze_model / compare_parts) —
-    never assume."""
+    never assume. Then run fully_define_sketches if an engineer will edit the part."""
     try:
         graph_obj = json.loads(graph)
     except Exception as ex:  # noqa: BLE001
@@ -2684,6 +2702,230 @@ def submit_feature_graph(graph: str, fresh_document: bool = True) -> str:
 
     text, ok, sv = _run_graph(graph_obj, fresh_document)
     return text + (f" | state_version={sv}" if ok else "")
+
+
+# ---------------------------------------------------------------------------
+# Handoff tools: what makes a concept model editable by a human engineer
+# ---------------------------------------------------------------------------
+@mcp.tool(structured_output=False)
+def constrain_sketch(relations: str = "[]", dimensions: str = "[]") -> str:
+    """Add relations and driving dimensions to the ACTIVE sketch (edit_sketch opens an existing one).
+    References: 's3' segment 3, 's3.start' / 's3.end' / 's3.center' its points, 'p2' sketch point 2 (order
+        of analyze_model(sketch)), 'e5' model edge 5 (analyze_model(edges)), 'origin'.
+    relations: JSON array, e.g. '[{"type":"tangent","entities":["s0","s1"]}]'. Types: horizontal, vertical,
+        horizontal_points, vertical_points, coincident, merge, concentric, coradial, collinear, parallel,
+        perpendicular, tangent, equal, midpoint, symmetric (two entities and a centerline), pierce, fix.
+    dimensions: JSON array, e.g. '[{"type":"smart","entities":["s0"],"value":0.05,"name":"Width"}]'. Types:
+        smart, horizontal, vertical, radius, diameter, angle. value: METERS (DEGREES for angle); omit it to
+        keep the current size. text_dx / text_dy (meters) move the label.
+    Returns the sketch status plus a note for anything that could not be added."""
+    return _call("constrain_sketch", {"relations": relations, "dimensions": dimensions})
+
+
+@mcp.tool(structured_output=False)
+def fully_define_sketches(sketches: str = "[]", infer_equal: bool = False) -> str:
+    """Make a part's sketches fully defined: infer relations and dimension the rest from the origin, so an
+    engineer can edit the part by changing dimensions. Run it after a build is verified, before handing over.
+    sketches: JSON array of sketch names ('[]' = all 2D sketches).
+    infer_equal: also add equal and midpoint relations, which can tie together sizes that only happen to match."""
+    return _call("fully_define_sketches", {"sketches": sketches, "infer_equal": infer_equal})
+
+
+@mcp.tool(structured_output=False)
+def reference_model_edges(
+    mode: Literal["convert", "offset"] = "convert",
+    edge_indices: str = "[]",
+    face_index: int = -1,
+    inner_loops: bool = False,
+    offset: float = 0.0,
+) -> str:
+    """Create sketch geometry in the ACTIVE sketch that stays linked to the model (Convert / Offset Entities).
+    edge_indices: JSON array from analyze_model(edges); or face_index for a face's whole outline
+        (inner_loops=True adds its holes, convert only).
+    offset: METERS, for mode='offset'; negative flips the side."""
+    return _call("reference_model_edges", {"mode": mode, "edge_indices": edge_indices, "face_index": face_index,
+                                           "inner_loops": inner_loops, "offset": offset})
+
+
+@mcp.tool(structured_output=False)
+def hole_wizard(
+    hole_type: Literal["clearance", "drill", "tapped", "counterbore", "countersink"],
+    size: str,
+    face_index: int,
+    positions: str,
+    standard: Literal["ansi_inch", "ansi_metric", "iso"] = "ansi_metric",
+    depth: Annotated[float, Field(ge=0, description="Hole depth in METERS (0 = through all)")] = 0.0,
+    thread_depth: Annotated[float, Field(ge=0, description="Tapped: thread depth in METERS (0 = standard)")] = 0.0,
+) -> str:
+    """Add real Hole Wizard holes. Use this, not a plain cut, for every fastener hole: drawings can call it out.
+    size: exactly as the Hole Wizard lists it, e.g. 'M6' (clearance, counterbore), 'M6x1.0' (tapped), '1/4-20'.
+    face_index: planar face from analyze_model(faces).
+    positions: JSON array of hole centres on that face, '[[x,y,z], ...]' in METERS, model coordinates."""
+    return _call("hole_wizard", {"hole_type": hole_type, "size": size, "face_index": face_index,
+                                 "positions": positions, "standard": standard, "depth": depth,
+                                 "thread_depth": thread_depth})
+
+
+@mcp.tool(structured_output=False)
+def add_cosmetic_thread(
+    edge_index: int,
+    diameter: Annotated[float, Field(gt=0, description="METERS: minor diameter on a shaft, major in a hole")],
+    depth: Annotated[float, Field(ge=0, description="Thread length in METERS (0 = through)")] = 0.0,
+    callout: str = "",
+) -> str:
+    """Add a cosmetic thread to a shaft or hole. edge_index: the circular edge where the thread starts, from
+    analyze_model(edges). callout: the drawing text, e.g. 'M8x1.25'. For a tapped hole use hole_wizard."""
+    return _call("add_cosmetic_thread", {"edge_index": edge_index, "diameter": diameter, "depth": depth,
+                                         "callout": callout})
+
+
+@mcp.tool(structured_output=False)
+def add_face_feature(
+    feature_type: Literal["shell", "draft", "dome"],
+    value: Annotated[float, Field(gt=0, description="Shell thickness / dome height in METERS, draft in DEGREES")],
+    face_indices: str = "[]",
+    reverse: bool = False,
+    neutral_plane: str = "",
+    neutral_face_index: int = -1,
+) -> str:
+    """Shell, draft or dome a part by its faces (indices from analyze_model(faces), as a JSON array).
+    shell: face_indices are the faces to REMOVE ('[]' = closed hollow); reverse=True thickens outward.
+    draft: face_indices are drafted from neutral_plane (a plane name) or neutral_face_index.
+    dome: face_indices are domed; reverse=True makes it concave."""
+    return _call("add_face_feature", {"feature_type": feature_type, "value": value, "face_indices": face_indices,
+                                      "reverse": reverse, "neutral_plane": neutral_plane,
+                                      "neutral_face_index": neutral_face_index})
+
+
+@mcp.tool(structured_output=False)
+def add_reference_plane(
+    type: Literal["angled", "three_points", "midplane", "cylinder_axis"],
+    plane: str = "",
+    face_indices: str = "[]",
+    axis_name: str = "",
+    edge_index: int = -1,
+    angle: float = 0.0,
+    points: str = "[]",
+) -> str:
+    """Reference geometry that add_reference_geometry can't make.
+    angled: at `angle` DEGREES (negative flips) from plane (or one face), hinged on axis_name or edge_index.
+    three_points: through three model vertices, points='[[x,y,z],[x,y,z],[x,y,z]]' in METERS.
+    midplane: halfway between two faces. cylinder_axis: the axis of one cylindrical face.
+    Face indices come from analyze_model(faces). Returns the new feature's name."""
+    return _call("add_reference_plane", {"type": type, "plane": plane, "face_indices": face_indices,
+                                         "axis_name": axis_name, "edge_index": edge_index, "angle": angle,
+                                         "points": points})
+
+
+@mcp.tool(structured_output=False)
+def manage_equations(action: Literal["list", "set", "delete"] = "list", name: str = "", expression: str = "") -> str:
+    """List, set or delete global variables and equations.
+    name: a new global variable ('Width') or a dimension to drive ('D1@Sketch1').
+    expression: as typed in SolidWorks, in DOCUMENT units, e.g. '50mm' or '"Width" / 2'."""
+    return _call("manage_equations", {"action": action, "name": name, "expression": expression})
+
+
+@mcp.tool(structured_output=False)
+def manage_configurations(
+    action: Literal["list", "add", "activate", "delete"] = "list", name: str = "", description: str = "",
+) -> str:
+    """List, add, activate or delete configurations of the active document."""
+    return _call("manage_configurations", {"action": action, "name": name, "description": description})
+
+
+@mcp.tool(structured_output=False)
+def undo(steps: Annotated[int, Field(ge=1, le=50)] = 1) -> str:
+    """Undo the last SolidWorks actions in the active document. One tool call can be several undo steps, and
+    the user's own edits count too, so check the result afterwards."""
+    return _call("undo", {"steps": steps})
+
+
+@mcp.tool(structured_output=False)
+def add_advanced_mate(
+    mate_type: Literal["limit_distance", "limit_angle", "gear", "rack_pinion", "screw", "slot",
+                       "cam_follower", "width", "symmetric"],
+    entities: str,
+    value: float = 0.0,
+    min_value: float = 0.0,
+    max_value: float = 0.0,
+    ratio_a: Annotated[float, Field(gt=0)] = 1.0,
+    ratio_b: Annotated[float, Field(gt=0)] = 1.0,
+    reverse: bool = False,
+    alignment: Literal["aligned", "anti_aligned", "closest"] = "closest",
+) -> str:
+    """Add a limit, mechanical or advanced mate to the ACTIVE assembly (add_mate does the standard ones).
+    entities: JSON array of {"component":"Gear-1","kind":"face","index":3}; kind is face, edge or plane
+        (plane index 0/1/2 = Front/Top/Right; component "" = the assembly's own). Two entities, except
+        width (two slot faces, then two tab faces) and symmetric (two entities, then a plane).
+    limit_distance / limit_angle: min_value and max_value (METERS / DEGREES); value = starting position.
+    gear: cylindrical faces, ratio_a : ratio_b. rack_pinion: rack edge then pinion face, value = pitch diameter.
+    screw: value = travel per revolution. slot: slot face and pin face. cam_follower: cam face then follower.
+    reverse flips the direction of motion."""
+    return _call("add_advanced_mate", {"mate_type": mate_type, "entities": entities, "value": value,
+                                       "min_value": min_value, "max_value": max_value, "ratio_a": ratio_a,
+                                       "ratio_b": ratio_b, "reverse": reverse, "alignment": alignment})
+
+
+@mcp.tool(structured_output=False)
+def check_interference(include_touching: bool = False) -> str:
+    """Find overlapping parts in the ACTIVE assembly: which components, and the overlap volume in mm^3."""
+    return _call("check_interference", {"include_touching": include_touching})
+
+
+@mcp.tool(structured_output=False)
+def replace_component(component: str, file_path: str, config: str = "", all_instances: bool = False) -> str:
+    """Replace a top-level component (name from analyze_assembly(components)) with another file, keeping mates
+    where possible. The new file needs a different file name."""
+    return _call("replace_component", {"component": component, "file_path": file_path, "config": config,
+                                       "all_instances": all_instances})
+
+
+# ---------------------------------------------------------------------------
+# Seeing and unblocking SolidWorks
+# ---------------------------------------------------------------------------
+@mcp.tool(structured_output=False)
+def capture_view(
+    view: Literal["current", "front", "back", "left", "right", "top", "bottom", "isometric", "window"] = "current",
+) -> Image:
+    """A picture of the active model. 'window' shows the SolidWorks window or its open dialog instead, and works
+    even while SolidWorks is blocked."""
+    if view == "window":
+        png = server_request("GET", "/window_capture")["png_base64"]
+        if not png:
+            raise ToolFailure("SolidWorks has no visible window.")
+    else:
+        response = _call_raw("capture_view", {"view": view})
+        if response.get("status") != "COMPLETED":
+            map_response(response)  # raises with the reason
+        png = response["result_geometry"]["png_base64"]
+    return Image(data=base64.b64decode(png), format="png")
+
+
+@mcp.tool(structured_output=False)
+def session_status(operation_id: str = "") -> str:
+    """What SolidWorks is doing right now, and any dialog waiting for an answer. Works while it is blocked.
+    operation_id: also fetch the result of a call that was reported as still running."""
+    s = server_request("GET", "/session")
+    text = f"BUSY with {s['tool']} for {s['runningSeconds']:.0f}s" if s["busy"] else "IDLE"
+    if s["dialogs"]:
+        text += " | " + describe_dialogs(s["dialogs"])
+    if operation_id:
+        op = server_request("GET", f"/operation/{operation_id}")
+        if op["response"]:
+            _update_state_version(op["response"])
+            return text + " | " + map_response(op["response"])
+        text += f" | operation {op['status']} {op['error'] or ''}"
+    return text
+
+
+@mcp.tool(structured_output=False)
+def answer_dialog(button: str, dialog_id: str = "") -> str:
+    """Press a button in an open SolidWorks dialog (text and buttons come from session_status).
+    Answer it yourself without asking the user: pick the button that continues the task without losing work, then say what you chose."""
+    r = server_request("POST", "/dialog", {"id": dialog_id, "button": button})
+    if not r["pressed"]:
+        raise ToolFailure(r["error"])
+    return f"Pressed '{button}'."
 
 
 # ---------------------------------------------------------------------------

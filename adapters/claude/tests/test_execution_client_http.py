@@ -224,8 +224,41 @@ def test_health_probe_reports_and_logs_both_failure_shapes():
     assert not errors, "/health probe regression:\n  - " + "\n  - ".join(errors)
 
 
+def find_wait_gaps():
+    """A call that outlives the HTTP timeout is collected later, or reported as running / paused."""
+    errors, real = [], (ec.server_request, ec.time.sleep)
+    dialog = {"id": "7", "title": "SOLIDWORKS", "text": ["Save?"], "buttons": ["Yes"]}
+    running, done = {"status": "RUNNING", "response": None}, {"status": "DONE", "response": {"status": "COMPLETED"}}
+    ec.time.sleep = lambda _s: None
+    try:
+        for ops, dialogs, wait, want in (([running, done], [], 99, "COMPLETED"), ([running], [], -1, "NOT failed"),
+                                         ([running], [dialog], 99, "Save?")):
+            script = iter(ops)
+            ec.server_request = lambda _m, path, d=dialogs, s=script: {"dialogs": d} if path == "/session" else next(s)
+            try:
+                got = str(ec._await_result("t", "op", ec.time.monotonic(), wait))
+            except ec.ExecutionLayerError as ex:
+                got = str(ex)
+            if want not in got:
+                errors.append(f"_await_result: expected '{want}', got: {got}")
+    finally:
+        ec.server_request, ec.time.sleep = real
+    home = os.path.expanduser("~").replace("/", "\\")
+    for raw, want in (("~/a b.sldprt", home + r"\a b.sldprt"), ('"C:/x/y.STEP"', r"C:\x\y.STEP"),
+                      (r"\\srv/x", r"\\srv\x"), ("", "")):
+        if os.name == "nt" and ec.local_path(raw) != want:
+            errors.append(f"local_path({raw!r}) = {ec.local_path(raw)!r}, expected {want!r}")
+    return errors
+
+
+def test_slow_calls_and_paths():
+    """pytest entry point — slow calls are awaited, and paths reach SolidWorks in its own form."""
+    errors = find_wait_gaps()
+    assert not errors, "\n  - ".join(errors)
+
+
 if __name__ == "__main__":
-    errs = find_all()
+    errs = find_all() + find_wait_gaps()
     if errs:
         print("EXECUTION-CLIENT HTTP REGRESSION:")
         for e in errs:

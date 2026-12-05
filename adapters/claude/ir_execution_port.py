@@ -28,6 +28,7 @@ except ImportError:
     from pycompiler.compiler import compile_and_run
     from pycompiler.execution_port import ExecutionPort
 
+from config import GRAPH_STEP_WAIT                        # noqa: E402
 from execution_client import call_tool, get_state          # noqa: E402
 
 
@@ -46,10 +47,10 @@ class AdapterExecutionPort(ExecutionPort):
     """
 
     def execute(self, tool, params, state_version):
-        resp = call_tool(tool, str(uuid.uuid4()), state_version, params)
+        resp = call_tool(tool, str(uuid.uuid4()), state_version, params, wait=GRAPH_STEP_WAIT)
         if _is_state_mismatch(resp):
             fresh = get_state()
-            resp = call_tool(tool, str(uuid.uuid4()), fresh, params)
+            resp = call_tool(tool, str(uuid.uuid4()), fresh, params, wait=GRAPH_STEP_WAIT)
         return resp
 
     def get_state(self):

@@ -50,6 +50,7 @@ namespace SolidworksExecution.Controllers
                 ["stateVersion"] = _guard.GetCurrentStateVersion(),
                 ["serverTimeUtc"] = DateTime.UtcNow.ToString("o"),
             };
+            if (AddBusyInfo(info)) return Request.CreateResponse(HttpStatusCode.OK, info);
             try
             {
                 var com = StaExecutor.Instance.Run(() => _service.GetHealthInfo());
@@ -82,9 +83,11 @@ namespace SolidworksExecution.Controllers
                 ["stateVersion"] = _guard.GetCurrentStateVersion(),
                 ["serverTimeUtc"] = DateTime.UtcNow.ToString("o"),
             };
+            if (AddBusyInfo(info)) return Request.CreateResponse(HttpStatusCode.OK, info);
             try
             {
-                var com = StaExecutor.Instance.Run(() => _service.EnsureReady());
+                var entry = OperationTracker.Instance.Queue(Guid.NewGuid().ToString(), "ensure_ready");
+                var com = StaExecutor.Instance.Run(() => OperationTracker.Instance.Run(entry, () => _service.EnsureReady()));
                 foreach (var kv in com) info[kv.Key] = kv.Value;
             }
             catch (Exception ex)
@@ -99,6 +102,70 @@ namespace SolidworksExecution.Controllers
             return Request.CreateResponse(HttpStatusCode.OK, info);
         }
 
+        // When an operation holds the SolidWorks thread, a COM probe would hang and the server would look
+        // dead to the adapter (its probe allows 2 s). Give a short operation a moment, then answer without touching COM.
+        private static bool AddBusyInfo(Dictionary<string, object> info)
+        {
+            for (int i = 0; i < 10 && OperationTracker.Instance.Current != null; i++) System.Threading.Thread.Sleep(100);
+            var current = OperationTracker.Instance.Current;
+            if (current == null) return false;
+            info["comAttached"] = current.Tool != "ensure_ready"; // that one is still starting SolidWorks
+            info["busyWith"] = current.Tool;
+            info["busySeconds"] = Math.Round(current.RunningSeconds);
+            return true;
+        }
+
+        // The endpoints below never use the SolidWorks thread, so they work while it is blocked by a dialog.
+        [HttpGet]
+        [Route("~/session")]
+        public HttpResponseMessage Session()
+        {
+            var current = OperationTracker.Instance.Current;
+            return Request.CreateResponse(HttpStatusCode.OK, new
+            {
+                busy = current != null,
+                operationId = current?.OperationId,
+                tool = current?.Tool,
+                runningSeconds = current == null ? 0 : Math.Round(current.RunningSeconds),
+                dialogs = SolidWorksWindows.OpenDialogs()
+            });
+        }
+
+        [HttpGet]
+        [Route("~/operation/{id}")]
+        public HttpResponseMessage Operation(string id)
+        {
+            var e = OperationTracker.Instance.Get(id);
+            return Request.CreateResponse(HttpStatusCode.OK, new
+            {
+                status = e == null ? "UNKNOWN" : e.Done ? "DONE" : "RUNNING",
+                response = e != null && e.Done ? e.Response : null,
+                error = e?.Error
+            });
+        }
+
+        public sealed class DialogAnswer
+        {
+            public string Id { get; set; }
+            public string Button { get; set; }
+        }
+
+        [HttpPost]
+        [Route("~/dialog")]
+        public HttpResponseMessage AnswerDialog([FromBody] DialogAnswer answer)
+        {
+            string error = SolidWorksWindows.Press(answer?.Id, answer?.Button);
+            ExecLog.Write($"<- dialog button='{answer?.Button}' {error ?? "OK"}");
+            return Request.CreateResponse(HttpStatusCode.OK, new { pressed = error == null, error });
+        }
+
+        [HttpGet]
+        [Route("~/window_capture")]
+        public HttpResponseMessage WindowCapture()
+        {
+            return Request.CreateResponse(HttpStatusCode.OK, new { png_base64 = SolidWorksWindows.CaptureBase64() });
+        }
+
         [HttpPost]
         [Route("execute")]
         public HttpResponseMessage Execute([FromBody] ToolRequest request)
@@ -109,13 +176,30 @@ namespace SolidworksExecution.Controllers
 
             ExecLog.Write($"-> {request.Tool} op={request.OperationId} sv={request.StateVersion}");
 
+            // Queuing behind a stuck operation would only time out too, so say what is going on instead.
+            var current = OperationTracker.Instance.Current;
+            if (current != null && current.RunningSeconds > 25)
+                return Request.CreateResponse(HttpStatusCode.OK, new ExecutionResponse
+                {
+                    OperationId = request.OperationId,
+                    Status = "FAILED",
+                    StateVersion = _guard.GetCurrentStateVersion(),
+                    Error = new ExecutionError
+                    {
+                        Code = "BUSY",
+                        Message = $"SolidWorks is still working on {current.Tool} ({current.RunningSeconds:F0} s). Nothing was done for this call. "
+                            + (SolidWorksWindows.OpenDialogs().Count > 0 ? "A SolidWorks dialog is waiting for an answer." : "Wait, then try again.")
+                    }
+                });
+
             ExecutionResponse response;
 
             try
             {
                 // All COM-touching work runs on the single dedicated STA thread (P0.1) — OWIN request
                 // threads are MTA, which made sheet-metal calls return null and add_edge_feature deadlock.
-                response = StaExecutor.Instance.Run(() => Dispatch(request));
+                var entry = OperationTracker.Instance.Queue(request.OperationId, request.Tool);
+                response = StaExecutor.Instance.Run(() => OperationTracker.Instance.Run(entry, () => Dispatch(request)));
             }
             catch (System.Exception ex)
             {
@@ -184,6 +268,20 @@ namespace SolidworksExecution.Controllers
                 case "insert_component":       return _service.InsertComponent(request);
                 case "add_mate":               return _service.AddMateTool(request);
                 case "save_body_as_part":      return _service.SaveBodyAsPart(request);
+                case "constrain_sketch":         return _service.ConstrainSketch(request);
+                case "fully_define_sketches":    return _service.FullyDefineSketches(request);
+                case "reference_model_edges":    return _service.ReferenceModelEdges(request);
+                case "hole_wizard":              return _service.HoleWizard(request);
+                case "add_cosmetic_thread":      return _service.AddCosmeticThread(request);
+                case "add_face_feature":         return _service.AddFaceFeature(request);
+                case "add_reference_plane":      return _service.AddReferencePlane(request);
+                case "manage_equations":         return _service.ManageEquations(request);
+                case "manage_configurations":    return _service.ManageConfigurations(request);
+                case "undo":                     return _service.Undo(request);
+                case "capture_view":             return _service.CaptureView(request);
+                case "add_advanced_mate":        return _service.AddAdvancedMate(request);
+                case "check_interference":       return _service.CheckInterference(request);
+                case "replace_component":        return _service.ReplaceComponent(request);
                 default:                       return null;
             }
         }

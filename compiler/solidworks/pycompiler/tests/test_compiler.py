@@ -266,6 +266,11 @@ def test_offset_plane_sketch_uses_created_plane_name():
     assert port.calls[1][1] == {"type": "plane", "ref_plane_name": "Front Plane", "offset": 0.003}
     assert port.calls[2][1] == {"plane": "Düzlem1", "on_face": False}  # runtime name, not a guess
     assert port.calls[3][1] == {"entity_type": "circle", "cx": 0.0, "cy": 0.0138, "radius": 0.004}
+    # on_face: false skips the face search and always creates the plane.
+    g["nodes"][0]["ref"]["on_face"] = False
+    port = FakePort()
+    assert compile_and_run(port, g).status == "COMPLETED"
+    assert _tools(port)[0] == "add_reference_geometry"
 
 
 def test_path_profile_line_arc_construction_params():

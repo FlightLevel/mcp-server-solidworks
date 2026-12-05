@@ -95,6 +95,9 @@ namespace SolidworksExecution.Services
 
                 var featureMgr = modelDoc.FeatureManager;
                 IFeature feature;
+                bool cutShape = p?.Value<bool?>("cut") ?? false; // revolve/sweep/loft: remove material
+                var guides = ParseArray(p ?? new JObject(), "guide_curves");
+                double twist = (p?.Value<double?>("twist_angle") ?? 0.0) * Math.PI / 180.0;
 
                 if (featureType == "revolve")
                 {
@@ -118,7 +121,19 @@ namespace SolidworksExecution.Services
                             "SKETCH_NOT_ACTIVE", "revolve needs the profile+axis sketch active. Call create_sketch and draw the profile + axis line first.");
 
                     modelDoc.ClearSelection2(true);
-                    bool axSel = modelDoc.Extension.SelectByID2("", "SKETCHSEGMENT", (ax1 + ax2) / 2.0, (ay1 + ay2) / 2.0, 0, false, 0, null, 0);
+                    // By object first: a coordinate pick takes MODEL coordinates, so on its own it only finds
+                    // the axis of a sketch on the Front plane.
+                    bool axSel = false;
+                    foreach (var o in (modelDoc.SketchManager.ActiveSketch as ISketch)?.GetSketchSegments() as object[] ?? new object[0])
+                    {
+                        var ln = o as ISketchLine;
+                        var s0 = ln?.IGetStartPoint2() as ISketchPoint;
+                        var s1 = ln?.IGetEndPoint2() as ISketchPoint;
+                        if (s0 == null || s1 == null || Math.Abs(s0.X + s1.X - ax1 - ax2) > 2e-6 || Math.Abs(s0.Y + s1.Y - ay1 - ay2) > 2e-6) continue;
+                        axSel = ((ISketchSegment)o).Select4(false, MarkData(modelDoc, 0));
+                        break;
+                    }
+                    if (!axSel) axSel = modelDoc.Extension.SelectByID2("", "SKETCHSEGMENT", (ax1 + ax2) / 2.0, (ay1 + ay2) / 2.0, 0, false, 0, null, 0);
                     if (!axSel)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "AXIS_NOT_FOUND", $"No sketch segment found at midpoint of provided axis coords. Provide axis_x1/y1/x2/y2 as two endpoints of the centerline.");
@@ -139,7 +154,7 @@ namespace SolidworksExecution.Services
                         modelDoc.Extension.SelectByID2(profileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
 
                     feature = featureMgr.FeatureRevolve2(
-                        true, true, false, false, false, false,
+                        true, true, false, cutShape, false, false,
                         0, 0, angle, 0, false, false,
                         0.0, 0.0, 0, 0.0, 0.0, true, true, true) as IFeature;
                 }
@@ -167,12 +182,28 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "SKETCH_NOT_FOUND", $"Path sketch '{pathSketch}' not found. Ensure the sketch is named exactly as provided.");
 
-                    feature = featureMgr.InsertProtrusionSwept4(
-                        false, false, 0, false, false,
-                        0, 0,
-                        false, 0.0, 0.0, 0, 0,
-                        true, true, true,
-                        0.0, false, false, 0.0, 0) as IFeature;
+                    foreach (var g in guides)
+                        if (!modelDoc.Extension.SelectByID2(g.ToString(), "SKETCH", 0, 0, 0, true, 2, null, 0))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SKETCH_NOT_FOUND", $"Guide curve sketch '{g}' not found.");
+                    int twistType = (int)(twist != 0.0 ? swTwistControlType_e.swTwistControlConstantTwistAlongPath
+                        : guides.Count == 0 ? swTwistControlType_e.swTwistControlFollowPath
+                        : guides.Count == 1 ? swTwistControlType_e.swTwistControlFollowPathFirstGuideCurve
+                        : swTwistControlType_e.swTwistControlFollowFirstSecondGuideCurves);
+
+                    feature = cutShape
+                        ? featureMgr.InsertCutSwept5(
+                            false, false, twistType, false, false,
+                            0, 0,
+                            false, 0.0, 0.0, 0, 0,
+                            true, true,
+                            twist, false, false, false, false, false, 0.0, 0) as IFeature
+                        : featureMgr.InsertProtrusionSwept4(
+                            false, false, (short)twistType, false, false,
+                            0, 0,
+                            false, 0.0, 0.0, 0, 0,
+                            true, true, true,
+                            twist, false, false, 0.0, 0) as IFeature;
                 }
                 else if (featureType == "loft")
                 {
@@ -196,18 +227,25 @@ namespace SolidworksExecution.Services
                     for (int i = 0; i < profileArray.Count; i++)
                     {
                         string skName = profileArray[i].Value<string>();
-                        bool sel = modelDoc.Extension.SelectByID2(skName, "SKETCH", 0, 0, 0, i > 0, 0, null, 0);
+                        bool sel = modelDoc.Extension.SelectByID2(skName, "SKETCH", 0, 0, 0, i > 0, cutShape || guides.Count > 0 ? 1 : 0, null, 0);
                         if (!sel)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "SKETCH_NOT_FOUND", $"Profile sketch '{skName}' not found.");
                     }
 
-                    feature = featureMgr.InsertProtrusionBlend2(
-                        false, false, false, 0.1,
-                        0, 0,
-                        0.0, 0.0, false, false,
-                        false, 0.0, 0.0, 0,
-                        true, true, true, 0) as IFeature;
+                    foreach (var g in guides)
+                        if (!modelDoc.Extension.SelectByID2(g.ToString(), "SKETCH", 0, 0, 0, true, 2, null, 0))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SKETCH_NOT_FOUND", $"Guide curve sketch '{g}' not found.");
+
+                    feature = cutShape
+                        ? featureMgr.InsertCutBlend(false, false, false, 1.0, 0, 0, false, 0.0, 0.0, 0, true, true) as IFeature
+                        : featureMgr.InsertProtrusionBlend2(
+                            false, false, false, 0.1,
+                            0, 0,
+                            0.0, 0.0, false, false,
+                            false, 0.0, 0.0, 0,
+                            true, true, true, 0) as IFeature;
                 }
                 else if (featureType == "cut")
                 {
@@ -927,12 +965,22 @@ namespace SolidworksExecution.Services
                     // FeatureLinearPattern3(Num1, Spacing1, Num2, Spacing2, FlipDir1, FlipDir2,
                     // DName1, DName2, GeometryPattern, VaryInstance) — reflection-verified
                     // (ADR-035). FlipDir1 exposed as 'flip' (v0.7.0): pattern toward the NEGATIVE
-                    // axis. FlipDir2 stays false — the D2 direction entity is not wired (count2
-                    // is accepted but has no direction-2 selection; see the contract note).
+                    // axis. Direction two is a second plane with mark 2.
+                    if (count2 > 1)
+                    {
+                        string direction2 = (p?.Value<string>("direction2") ?? "").ToUpperInvariant();
+                        if (direction2 == "") direction2 = direction == "X" ? "Y" : "X";
+                        if (direction2 == direction)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "direction2 must differ from direction.");
+                        if (!SelectPlaneFlexible(modelDoc, direction2 == "Y" ? "Top Plane" : direction2 == "Z" ? "Front Plane" : "Right Plane", true, 2))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "DIRECTION_NOT_FOUND", "The second direction's default plane was not found.");
+                    }
                     feature = featureMgr.FeatureLinearPattern3(
                         count, spacing,
                         count2, spacing2,
-                        flip, false,
+                        flip, p?.Value<bool?>("flip2") ?? false,
                         null, null,
                         false, false) as IFeature; // geometryPattern=false (SW default). NOTE: disjoint instances warn & are skipped — see KNOWN-LIMITATIONS.md; geometryPattern=true returns null here, not a safe blanket default.
                 }
@@ -1003,7 +1051,8 @@ namespace SolidworksExecution.Services
                                     $"Feature '{nm}' not found for mirror. Names must match the feature tree exactly.");
                         }
 
-                        if (!SelectPlaneFlexible(modelDoc, planeName, true, 2))
+                        int mirrorFace = p?.Value<int?>("mirror_face_index") ?? -1;
+                        if (mirrorFace >= 0 ? !SelectFaceByIndexAppend(modelDoc, mirrorFace, 2) : !SelectPlaneFlexible(modelDoc, planeName, true, 2))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "PLANE_NOT_FOUND",
                                 $"Mirror plane '{planeName}' not found. Use a default plane name or a created reference plane's name.");

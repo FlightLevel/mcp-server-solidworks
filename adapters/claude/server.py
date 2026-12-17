@@ -263,6 +263,9 @@ def add_mate(
     analyze_assembly(faces|edges, component=...)). kind 'plane': index 0/1/2 = Front/Top/Right, and an empty
     component means the assembly's own planes.
     value: METERS for distance mates, DEGREES for angle mates (ignored otherwise).
+    flip (distance): False puts B at A + value along A's outward normal, True at A - value. List the
+    fixed part as A. See get_recipe('conventions').
+    error_status in the result: 1 = success; anything else is a bad mate even when COMPLETED.
     alignment 'closest' lets SolidWorks pick the nearer solution; the mates reader reports the
     RESOLVED alignment afterwards.
     Returns the mate name + both components' post-rebuild transforms — compare against the
@@ -939,7 +942,8 @@ def analyze_model(
         canonical English default plane ('Front Plane'/'Top Plane'/'Right Plane') and offset is the signed
         distance along its normal (offset 0 = that default plane itself; offset != 0 = a parallel face/plane
         at that height — sketch on the face there). Each extrude/cut reports extrude:{end (blind/through_all/
-        ...), depth (blind only), reversed (present only when the direction is flipped)} so you know HOW it
+        ...), depth (blind only), reversed (NOT the sense you send:
+        decode it with get_recipe('conventions'))} so you know HOW it
         was built; for direction use the sketch's plane.offset (offset != 0 ⇒ a face, so a cut goes into the
         part). Features are listed in tree (history) ORDER — reproduce them in that exact order (order
         matters wherever features overlap). It does NOT dump every sketch segment's coordinates — that keeps the payload small
@@ -1681,8 +1685,10 @@ def modify_dimension(
           modify_dimension(name, new_value) → analyze again to confirm. Bumps state_version (geometry
           changes, unlike analyze). On COMPLETED the result carries result_geometry
           {dimension, requested, effective}: the value read back from SolidWorks AFTER rebuild — verify
-          it matches your intent (an equation/relation may have driven it elsewhere). This is how you
-          build variants (e.g. resize a boss, widen a slot, change a gear's tooth-spacing)."""
+          it matches your intent (an equation/relation may have driven it elsewhere; a NEGATIVE angle
+          is ignored yet still COMPLETED). Also drives a mechanism through its mate ('D1@Distance1').
+          This is how you build variants (e.g. resize a boss, widen a slot, change a gear's
+          tooth-spacing)."""
     return _call("modify_dimension", {"name": name, "value": value})
 
 
@@ -1757,7 +1763,7 @@ _CAD_PLANNER_DIR = os.path.normpath(os.path.join(
 # under the user's control by decision: a new `## slug — title` in recipe-usage.md does NOT
 # publish itself as a resource until it is added here, deliberately.
 _RECIPE_SECTIONS = (
-    "contract", "canonicalization", "forward", "mapping", "mapping_part",
+    "contract", "canonicalization", "forward", "conventions", "mapping", "mapping_part",
     "mapping_sheet_metal", "mapping_assembly", "verification", "reverse", "coverage",
 )
 
@@ -1886,7 +1892,7 @@ def _feature_graph_schema_text(profile: str = "all") -> str:
 # there is exactly one copy of the rules and no sync burden.
 @mcp.tool(structured_output=False)
 def get_recipe(
-    section: Literal["index", "contract", "canonicalization", "forward", "mapping",
+    section: Literal["index", "contract", "canonicalization", "forward", "conventions", "mapping",
                      "mapping_part", "mapping_sheet_metal", "mapping_assembly", "verification",
                      "reverse", "coverage", "feature_graph_schema",
                      "analysis_artifact_schema"] = "index",
@@ -1902,8 +1908,10 @@ def get_recipe(
     'mapping_assembly'), then 'verification' before labeling anything. 'forward' holds the
     INTENT→IR authoring discipline (grammar cheat-sheet, anchor design without an original,
     computed-expectation self-verification) — read it FIRST when writing a graph for
-    submit_feature_graph from design intent. 'reverse' holds the DXF/DWG drawing→part
-    reconstruction discipline (scale/DIMLFAC, edge classes, view clustering, projection
+    submit_feature_graph from design intent. 'conventions' holds the measured extrude directions,
+    sketch axes per plane, distance-mate `flip`, and in-place edits — read it before placing a
+    sketch on top/right or a back/bottom/left face, or adding a distance mate. 'reverse' holds the
+    DXF/DWG drawing→part reconstruction discipline (scale/DIMLFAC, edge classes, view clustering, projection
     standard, contour tiers, sheet-metal bend arithmetic) — read it FIRST when rebuilding a part
     from a 2D drawing, before you interpret a single number of `analyze_drawing`'s answer.
 
@@ -2677,7 +2685,8 @@ def submit_feature_graph(graph: str, fresh_document: bool = True) -> str:
     never one node at a time.
 
     graph: the Feature Graph as a JSON STRING. Authoring from DESIGN INTENT: read the MCP resource
-        `recipe://usage/forward` FIRST (grammar, anchor design, self-verification), plus
+        `recipe://usage/forward` FIRST (grammar, anchor design, self-verification), then
+        `recipe://usage/conventions` (extrude directions, sketch axes per plane), plus
         `schema://feature-graph` — the schema IS the capability registry.
         Replaying an ANALYZED part instead: `recipe://usage/canonicalization` +
         `recipe://usage/mapping_part` (…/mapping_sheet_metal, …/mapping_assembly).

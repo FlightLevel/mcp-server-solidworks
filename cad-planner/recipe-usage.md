@@ -1,6 +1,6 @@
 # recipe-usage.md — The IR Generation Recipe (usage edition)
 
-**Version: 0.27.0** · Owner: cad-planner · Served to the model section-by-section through
+**Version: 0.28.0** · Owner: cad-planner · Served to the model section-by-section through
 **TWO channels reading this same file**: the **`get_recipe(section)` TOOL** — the one the model
 can actually call, restored 2026-09-03 (ADR-077) — and the `recipe://usage/<slug>` **MCP
 resources**, indexed by `recipe://usage/index` (ADR-069). Resources live in the CLIENT's
@@ -64,8 +64,9 @@ original — these rules replace the readback discipline there. C1–C5 still ap
   array order.
 - **Sketch profiles close by SHARED ENDPOINTS.** Consecutive primitives sharing identical
   endpoint coordinates close the contour — do NOT add constraints or dimensions
-  (frozen-coordinate discipline). Arcs need `dir` (+1 CCW / −1 CW). OMIT `frame` — it is
-  reverse-replay data; a forward sketch on a datum/offset support needs none.
+  (frozen-coordinate discipline). Arcs need `dir` (+1 CCW / −1 CW). OMIT `frame` on a
+  datum or a +normal face. Sketching on the BACK, BOTTOM or LEFT face of a body is the exception:
+  the axes mirror there, and `frame` is the fix (see `conventions`).
 - **Design anchors from the geometry you are CREATING.** An edge/face anchor's `near` must be
   the target's coordinate IN THE STATE the node executes (after all earlier nodes). Compute it
   from your own intended dimensions — and know the TOOL DEFAULTS that decide where geometry
@@ -74,13 +75,10 @@ original — these rules replace the readback discipline there. C1–C5 still ap
   centred on the sketch origin; extrude runs toward +normal (`reversed` flips). A missed
   anchor fails LOUD with the nearest distance — read it, correct the coordinate ONCE (the miss
   distance usually names the mistake, e.g. exactly one sheet thickness), never iterate blindly.
-- **Build direction from the datum.** A boss/extrude on a canonical datum builds toward the
-  datum's +normal — Front→+Z, Top→+Y, Right→+X — unless `reversed`. Material stacks along
-  +normal: a feature built ON TOP of that boss sits at +normal, and a CUT into the material runs
-  −normal (into the solid) — pick the cut sign from this, never by guessing. An `EXTRUSION_FAILED`
-  (or a cut that removes nothing) is almost always the WRONG SIGN — flip the direction ONCE and
-  resubmit; do not re-guess the geometry or iterate blindly (the loud failure IS the sign
-  correction). Fixes the recurring top-hole-drilled-the-wrong-way bug.
+- **Build direction: look it up in `conventions`, never guess.** A boss on a canonical datum builds
+  toward +normal — Front→+Z, Top→+Y, Right→+X — unless `reversed`. A wrong direction usually does
+  NOT fail: a boss sent into an existing body merges and disappears, and a cut with material on
+  both sides removes the wrong side, and both report COMPLETED. Check face positions after the build.
 - **Prefer the forward-friendly forms:** `edge_flange` with `length` (not frame+profile —
   those exist for verbatim replay); `material {name, library?}` at graph level; a GRID as a
   pattern OF a pattern (a `linear_pattern` seeding on an earlier `linear_pattern` — the tool
@@ -103,6 +101,101 @@ original — these rules replace the readback discipline there. C1–C5 still ap
 - **Failure model:** CAD ops are not transactional — a failed run leaves partial geometry
   (reported, never hidden). Fix the graph and resubmit with `fresh_document=true` rather than
   patching the partial document.
+
+## conventions — Directions, sketch axes, mate flips, in-place edits
+
+Measured on SolidWorks 2024 with server 1.1.0 (2026-12-17) on blank test parts and a two-part test
+assembly. Anything not measured is marked [ASSUMPTION - VERIFY].
+
+**Sketch axes.** Where sketch point (x, y) lands in the model, for a datum or a parallel plane/face
+at `offset` whose normal points the same way as the datum:
+
+| Datum | Model point | Sketch x | Sketch y | Normal |
+|---|---|---|---|---|
+| front | (x, y, offset) | +X | +Y | +Z |
+| top | (x, offset, −y) | +X | **−Z** | +Y |
+| right | (offset, y, −x) | **−Z** | +Y | +X |
+
+- **Back, bottom and left faces are mirrored.** When `offset` lands on an existing face that points
+  the NEGATIVE way, the sketch uses that face's own axes: back face x→−X, bottom face y→+Z, left
+  face x→+Z. The other in-plane axis is unchanged.
+- **Fix:** put the datum's own axes in `frame` on the sketch node, and the compiler converts the
+  coordinates so the table above holds. Example, bottom face at Y = −0.03:
+  `"frame": {"origin": [0,-0.03,0], "xdir": [1,0,0], "ydir": [0,0,-1]}`.
+  `frame` corrects coordinates only. It does not change the extrude direction.
+
+**Extrude direction (what to SEND).**
+
+| Sketch is on | Boss, default | Boss, `reversed` | Cut, default | Cut, `reversed` |
+|---|---|---|---|---|
+| datum or plane (cut: material on both sides) | +normal | −normal | +normal | −normal |
+| outer face of a body | outward | into the body (merges, nothing visible) | into the body | into the body |
+
+- A cut with material on only one side goes into the material whatever the flag says: the server
+  retries the other way when the first direction removes nothing.
+- "Outer face, boss default = outward" holds on back/bottom/left faces too, so there it runs toward
+  the NEGATIVE datum axis. (Measured: boss on back and left faces,
+  cut on top and bottom faces. The other faces: [ASSUMPTION - VERIFY].)
+- A face with material on both sides, such as the floor of a step: [ASSUMPTION - VERIFY].
+
+**Extrude direction (what you READ back).** `analyze_model(features)` does not report `reversed` in
+the same sense you send it. For sketches on a datum or a +normal plane/face, `reversed: true` in the
+answer means the feature actually went:
+
+| Operation | Front | Top | Right |
+|---|---|---|---|
+| Boss | −Z | **+Y** | **+X** |
+| Cut | **+Z** | −Y | −X |
+
+and an absent flag means the opposite. When SENDING, `reversed: true` always means −normal, so the
+bold cells must be inverted before replay: drop the flag where it is shown, add it where it is absent.
+
+- Measured: replaying a Top-plane boss exactly as read built it downward instead of upward.
+- Back/bottom/left faces follow no simple rule. For those, and whenever it matters, take the
+  direction from `analyze_model(faces)` or `(bodies)`, not from the flag. Ignore it on `mid_plane`.
+
+**Distance-mate side (what to SEND).** The FIRST entity (`a_*`) is the reference, and the side is
+measured along its outward normal, whichever component is fixed:
+
+- `flip=false`: B sits at A **+ value** along A's normal.
+- `flip=true`: B sits at A **− value** along A's normal.
+- So swapping a and b swaps the meaning of `flip` for parallel planes that point the same way. List
+  the FIXED part first and the moving part second; then `flip=false` is "reference + value".
+- Two faces that face each other (`anti_aligned`): `flip=false` is a GAP of `value`, in either order.
+  `flip=true` is an OVERLAP of `value`.
+- `alignment` decides which way the part faces, not which side it is on. Set it explicitly.
+- Read `error_status` after every `add_mate`: **1 is success**. COMPLETED alone is not proof: an
+  over-defined mate returned `error_status=5` with COMPLETED and stayed in the tree. Delete it.
+
+**Edit a sketch in place.** To move or resize existing geometry, change its dimension. Do not delete
+the feature and rebuild it.
+
+1. Graph sketches carry no dimensions, so run `fully_define_sketches` once first.
+2. `analyze_model(features)` lists each sketch's dimensions with values. Match the one you want by
+   its value (a hole has diameter, horizontal and vertical position). Position dimensions are
+   positive distances from the origin, whichever side of it the geometry is on.
+3. `modify_dimension(name, value)`: METERS, or RADIANS for an angle.
+4. Check `effective` equals `requested`, then read the faces to confirm what moved.
+
+- Measured: moving a hole this way kept every face index, every later feature, and an assembly mate
+  attached to the hole.
+- An open assembly reads back STALE positions after a part edit until it rebuilds. Any
+  `modify_dimension` in the assembly rebuilds it, even one that sets a mate to its current value
+  [ASSUMPTION - VERIFY for the unchanged-value case].
+- Adding or removing sketch lines is not covered here: [ASSUMPTION - VERIFY] that mates survive it.
+
+**Drive a mechanism through a permanent mate.** Put ONE distance or angle mate on the free motion,
+keep it, and change its value. Do not delete and re-add mates to change position.
+
+- `modify_dimension("D1@<mate name>", value)`, for example `D1@Distance7`. The side chosen by `flip`
+  is kept.
+- **Units differ:** `add_mate` takes DEGREES for an angle; `modify_dimension` takes RADIANS.
+- **A negative angle is ignored, and still reports COMPLETED:** asking for −20° left the mate at 30°.
+  (Negative distance: [ASSUMPTION - VERIFY].) Always compare `effective` with
+  `requested`. For travel on both sides of neutral, mate to a reference that keeps the value
+  positive over the whole range [ASSUMPTION - VERIFY].
+- The free motion must really be free. Adding an angle mate while another mate blocked the rotation
+  is what produced the `error_status=5` above.
 
 ## mapping — Core mapping steps (recipe → IR)
 
@@ -141,9 +234,10 @@ original — these rules replace the readback discipline there. C1–C5 still ap
   centre+start+end alone describe two arcs), `circle {diameter, cx, cy}`. Copy each segment's
   `construction: true` flag. Do NOT add constraints or dimensions — identical shared endpoints
   close the contour and the lifted `_params` (C3) carry the design intent.
-- **Extrude direction: trust the recipe's `reversed` flag verbatim.** The reader normalizes
-  `reversed` against the canonical plane axis, which is exactly the rebuild's frame:
-  `reversed: true` in the recipe ⇒ `"reversed": true` on the IR extrude node, nothing else.
+- **Extrude direction: do NOT copy the recipe's `reversed` flag blindly (changed in 0.28.0).** The
+  reader reports it inverted for some plane/operation pairs, so a verbatim copy can build the
+  feature the wrong way. Use the read-back table in `conventions`, then confirm against the
+  original's face positions. This is an exception to C7 until the reader is fixed.
 - **`end: 'up_to_surface'` needs a face anchor** (`up_to.face.near` + optional `hint`): a point
   ON the terminating face's plane, taken from the ORIGINAL part's `analyze_model(faces)`
   representative point of that face. The resolver matches by plane containment on the rebuilt
@@ -266,6 +360,7 @@ separately).
 - **Distance-mate SIDE (`flip`) is not readable from the mate object, and the mate API FORCES a
   side regardless of the current position.** Derive it from the stored final-configuration
   params: **`flip = dot(p1 − p0, n0) < 0`** (entity 0 and 1 in reader order, assembly space).
+  Worked examples for a NEW mate are in `conventions`.
 - **Under-constrained assemblies are honest, not errors:** real mechanisms have free DOFs.
   The round-trip still verifies because components are inserted at their recorded transforms
   and consistent mates do not move them. Record looseness in the artifact notes, never invent

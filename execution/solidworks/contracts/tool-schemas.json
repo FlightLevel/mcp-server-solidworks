@@ -542,7 +542,7 @@
    "operation_id": "n/a — pure file read, no execution call",
    "state_version": "n/a — pure file read, no execution call",
    "params": {
-    "section": "string enum (default 'index' — TOC + version header): 'contract' | 'canonicalization' | 'forward' (intent→IR authoring for submit_feature_graph) | 'mapping' | 'mapping_part' | 'mapping_sheet_metal' | 'mapping_assembly' | 'verification' | 'reverse' (drawing→part reading discipline) | 'coverage' | 'feature_graph_schema' (IR schema JSON) | 'analysis_artifact_schema' (artifact contract JSON)",
+    "section": "string enum (default 'index' — TOC + version header): 'contract' | 'canonicalization' | 'forward' (intent→IR authoring for submit_feature_graph) | 'conventions' (directions, sketch axes, mate flip, in-place edits) | 'mapping' | 'mapping_part' | 'mapping_sheet_metal' | 'mapping_assembly' | 'verification' | 'reverse' (drawing→part reading discipline) | 'coverage' | 'feature_graph_schema' (IR schema JSON) | 'analysis_artifact_schema' (artifact contract JSON)",
     "profile": "string enum (default 'all'), meaningful for section='feature_graph_schema' only: 'part' drops the ASSEMBLY vocabulary (assembly_types_v06, ~2.4 KB); every feature type INCLUDING sheet metal stays, because a drawing is not known to be sheet metal until R21 decides. Both profiles omit the developer-only blocks the FILE must keep for gate 3 (_meta.status = the version narrative; covered_subset._note/._grammar_note/.assumptions = the machine-diff instructions). The covered_subset ARRAYS — the capability list itself — are never touched."
    }
   },

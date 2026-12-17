@@ -510,7 +510,7 @@
     "value": "number (required — new value in SI: meters for length/distance, radians for angle)"
    }
   },
-  "output": "→ see execution-response.json (additionally returns result_geometry {dimension, requested, effective}: the value read back from SolidWorks after rebuild, for in-band verification)"
+  "output": "→ see execution-response.json (additionally returns result_geometry {dimension, requested, effective}: the value read back from SolidWorks after rebuild, for in-band verification; in an assembly, new_mate_problems lists mates this change put in error)"
  },
  "edit_feature": {
   "description": "Discriminated structural edit of a named feature: suppress | unsuppress | delete | rename. Each rebuilds and bumps state_version. NOTE: suppress/delete change topology, so earlier coordinate/edge/face selections may no longer resolve — re-query analyze_model afterwards.",
@@ -608,12 +608,12 @@
   "output": "-> see execution-response.json - CadState.ActiveDocument = new doc title; DocumentType = ASSEMBLY"
  },
  "analyze_assembly": {
-  "description": "READ-ONLY assembly analysis (B1, ADR-047) - does NOT change state. analysis_type='components': top-level component occurrences in FEATURE-TREE order (GetComponents is arbitrary - proven live), each with name (instance-numbered Name2), source path, config, fixed/suppressed, children count (subassembly = out-of-scope hit), and the FULL Transform2 (13 numbers: 3x3 rotation row-major + translation + scale, 9dp - the verification ground truth). 'mates': the MateGroup's subfeatures in CREATION order - type/alignment from the ENUMS (never localized display names), SI value for distance/angle from the mate's own dimension, and per entity: owning component, kind (swMateEntity2ReferenceType_e name), EntityParams (ASSEMBLY-space location+direction+radii). 'faces'/'edges' (requires 'component'): that component's entity list with stable indices for add_mate's INDEX-first selection - coordinates are COMPONENT-LOCAL (proven live; the payload carries the component transform for mapping).",
+  "description": "READ-ONLY assembly analysis (B1, ADR-047) - does NOT change state. analysis_type='components': top-level component occurrences in FEATURE-TREE order (GetComponents is arbitrary - proven live), each with name (instance-numbered Name2), source path, config, fixed/suppressed, children count (subassembly = out-of-scope hit), and the FULL Transform2 (13 numbers: 3x3 rotation row-major + translation + scale, 9dp - the verification ground truth). 'mates': the MateGroup's subfeatures in CREATION order - type/alignment from the ENUMS (never localized display names), SI value for distance/angle from the mate's own dimension, and per entity: owning component, kind (swMateEntity2ReferenceType_e name), EntityParams (ASSEMBLY-space location+direction+radii). A mate that is not ok also carries health: 'suppressed', 'broken' (a side lost its face/edge; lost_reference names the component), 'over_defined' (both sides intact, conflicts with other mates) or 'error', plus error_code; problem_count totals those in error. 'mate_health': counts plus only the mates in error, from IFeature.GetErrorCode2, and needs_rebuild; top-level mates only. 'faces'/'edges' (requires 'component'): that component's entity list with stable indices for add_mate's INDEX-first selection - coordinates are COMPONENT-LOCAL (proven live; the payload carries the component transform for mapping).",
   "input": {
    "operation_id": "string (required, unique idempotency key)",
    "state_version": "integer (required, must match current execution state)",
    "params": {
-    "analysis_type": "string (required): 'components' | 'components_flat' (leaf occurrences across nesting levels, root-space transforms — wrapper flattening) | 'mates' | 'faces' | 'edges'",
+    "analysis_type": "string (required): 'components' | 'components_flat' (leaf occurrences across nesting levels, root-space transforms — wrapper flattening) | 'mates' | 'mate_health' | 'faces' | 'edges'",
     "component": "string (required for faces/edges - the component's Name2, e.g. 'Shaft-1')"
    }
   },
@@ -637,7 +637,7 @@
   "output": "-> see execution-response.json - Features = [Name2, 'fixed=...', 'transform=[...]']"
  },
  "add_mate": {
-  "description": "Add a mate between two entities in the ACTIVE assembly (AddMate5). Entity selection is INDEX-FIRST (KNOWN-LIMITATIONS #6): each side = (component Name2, kind face|edge, index from analyze_assembly(faces|edges, component)); the entity object is selected directly (IEntity.Select4, mark 1) - no coordinate/name picks. value: METERS for distance, DEGREES for angle (C4 tool boundary). After the mate: EditRebuild3 + response carries the mate feature name and BOTH sides' component transforms (the per-mate stop check). ErrorStatus 1 = success (swAddMateError_e, observed live). Bumps state_version.",
+  "description": "Add a mate between two entities in the ACTIVE assembly (AddMate5). Entity selection is INDEX-FIRST (KNOWN-LIMITATIONS #6): each side = (component Name2, kind face|edge, index from analyze_assembly(faces|edges, component)); the entity object is selected directly (IEntity.Select4, mark 1) - no coordinate/name picks. value: METERS for distance, DEGREES for angle (C4 tool boundary). After the mate: EditRebuild3 + response carries the mate feature name and BOTH sides' component transforms (the per-mate stop check). ErrorStatus 1 = success (swAddMateError_e, observed live). A mate that cannot be solved, or that puts another mate in error, is removed again and returned as FAILED with MATE_OVER_DEFINED or MATE_FAILED. Bumps state_version.",
   "input": {
    "operation_id": "string (required, unique idempotency key)",
    "state_version": "integer (required, must match current execution state)",
@@ -821,7 +821,7 @@
   "output": "→ see execution-response.json"
  },
  "add_advanced_mate": {
-  "description": "Add a limit, mechanical or advanced mate to the ACTIVE assembly (add_mate does the standard ones). entities: JSON array of {\"component\":\"Gear-1\",\"kind\":\"face\",\"index\":3}; kind is face, edge or plane (plane index 0/1/2 = Front/Top/Right; component \"\" = the assembly's own). Two entities, except width (two slot faces, then two tab faces) and symmetric (two entities, then a plane). limit_distance / limit_angle: min_value and max_value (METERS / DEGREES); value = starting position. gear: cylindrical faces, ratio_a : ratio_b. rack_pinion: rack edge then pinion face, value = pitch diameter. screw: value = travel per revolution. slot: slot face and pin face. cam_follower: cam face then follower. reverse flips the direction of motion.",
+  "description": "Add a limit, mechanical or advanced mate to the ACTIVE assembly (add_mate does the standard ones). entities: JSON array of {\"component\":\"Gear-1\",\"kind\":\"face\",\"index\":3}; kind is face, edge or plane (plane index 0/1/2 = Front/Top/Right; component \"\" = the assembly's own). Two entities, except width (two slot faces, then two tab faces) and symmetric (two entities, then a plane). limit_distance / limit_angle: min_value and max_value (METERS / DEGREES); value = starting position. gear: cylindrical faces, ratio_a : ratio_b. rack_pinion: rack edge then pinion face, value = pitch diameter. screw: value = travel per revolution. slot: slot face and pin face. cam_follower: cam face then follower. reverse flips the direction of motion. A mate that fails or upsets another is removed and returned as FAILED (MATE_OVER_DEFINED / MATE_FAILED).",
   "input": {
    "operation_id": "string (required, unique idempotency key)",
    "state_version": "integer (required, must match current execution state)",

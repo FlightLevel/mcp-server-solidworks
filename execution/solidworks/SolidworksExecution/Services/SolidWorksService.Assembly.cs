@@ -36,8 +36,13 @@ namespace SolidworksExecution.Services
                 case 5: return "distance";
                 case 6: return "angle";
                 case 8: return "symmetric";
+                case 9: return "cam_follower";
+                case 10: return "gear";
                 case 11: return "width";
+                case 13: return "rack_pinion";
                 case 16: return "lock";
+                case 17: return "screw";
+                case 19: return "universal_joint";
                 case 20: return "coordinate";
                 case 21: return "slot";
                 case 22: return "hinge";
@@ -264,7 +269,7 @@ namespace SolidworksExecution.Services
         {
             var root = new JObject();
             var arr = new JArray();
-            int idx = 0;
+            int idx = 0, problems = 0;
             var feat = modelDoc.FirstFeature() as IFeature;
             int guard = 0;
             while (feat != null && guard++ < 5000)
@@ -284,6 +289,7 @@ namespace SolidworksExecution.Services
                             int mtype = -1;
                             try { mtype = mate.Type; } catch { }
                             mj["type"] = MateTypeName(mtype);
+                            if (AppendMateHealth(mj, sub)) problems++;
                             try { mj["alignment"] = MateAlignName(mate.Alignment); } catch { }
                             if (mtype == 5 || mtype == 6) // distance / angle carry a driving dimension
                             {
@@ -331,6 +337,7 @@ namespace SolidworksExecution.Services
                 feat = feat.GetNextFeature() as IFeature;
             }
             root["mate_count"] = arr.Count;
+            root["problem_count"] = problems;
             root["mates"] = arr;
             return root;
         }
@@ -499,6 +506,10 @@ namespace SolidworksExecution.Services
                 {
                     results.Add(ReadMates(modelDoc).ToString(Newtonsoft.Json.Formatting.None));
                 }
+                else if (analysisType == "mate_health")
+                {
+                    results.Add(ReadMateHealth(modelDoc).ToString(Newtonsoft.Json.Formatting.None));
+                }
                 else if (analysisType == "faces" || analysisType == "edges")
                 {
                     string componentName = p?.Value<string>("component");
@@ -516,7 +527,7 @@ namespace SolidworksExecution.Services
                 {
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "UNSUPPORTED_ANALYSIS_TYPE",
-                        $"analysis_type '{analysisType}' is not supported. Supported: components, components_flat, mates, faces, edges.");
+                        $"analysis_type '{analysisType}' is not supported. Supported: components, components_flat, mates, mate_health, faces, edges.");
                 }
 
                 // Read-only — no state bump (same pattern as AnalyzeModel).
@@ -857,6 +868,7 @@ namespace SolidworksExecution.Services
                 if (entB == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, "side B: " + errMsg);
 
+                var before = SnapshotMates(modelDoc, asm);
                 modelDoc.ClearSelection2(true);
                 bool selA = SelectMateEntity(modelDoc, entA, 1); // mate entities carry mark 1
                 bool selB = SelectMateEntity(modelDoc, entB, 1);
@@ -883,6 +895,7 @@ namespace SolidworksExecution.Services
                         $"AddMate5 returned null (ErrorStatus={errStat}, swAddMateError_e). Check the entity kinds fit the mate type (e.g. concentric wants cylindrical faces) and the alignment.");
 
                 modelDoc.EditRebuild3();
+                RequireHealthyMate(modelDoc, asm, before, errStat);
 
                 var features = new List<string>();
                 string mateName = LastMateName(modelDoc);
@@ -915,6 +928,10 @@ namespace SolidworksExecution.Services
                 };
                 _guard.RegisterCompleted(request.OperationId, response);
                 return response;
+            }
+            catch (ToolFailed ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), ex.Code, ex.Message);
             }
             catch (COMException ex)
             {

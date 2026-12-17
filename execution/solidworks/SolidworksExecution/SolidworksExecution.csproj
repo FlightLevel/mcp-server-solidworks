@@ -123,6 +123,7 @@
     <Compile Include="Services\SolidWorksService.Analyze.cs" />
     <Compile Include="Services\SolidWorksService.Assembly.cs" />
     <Compile Include="Services\SolidWorksService.AssemblyTools.cs" />
+    <Compile Include="Services\SolidWorksService.MateHealth.cs" />
     <Compile Include="Services\SolidWorksService.Handoff.cs" />
     <Compile Include="Services\SolidWorksService.PartTools.cs" />
     <Compile Include="Startup.cs" />

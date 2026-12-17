@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using Newtonsoft.Json.Linq;
 using SolidWorks.Interop.sldworks;
@@ -1285,6 +1286,8 @@ namespace SolidworksExecution.Services
                         $"Dimension '{name}' not found. Use the exact full-name reported by analyze_model(features) (e.g. 'D1@Boss-Extrude1@Part.Part').");
 
                 // SI setter (meters/radians). SystemValue writes the document-units (SI) value.
+                var asm = modelDoc as IAssemblyDoc;
+                var matesBefore = asm != null ? SnapshotMates(modelDoc, asm).Problems : null;
                 dim.SystemValue = value.Value;
                 modelDoc.EditRebuild3(); // commit so analyze_model/verify_state read the new geometry
 
@@ -1298,6 +1301,19 @@ namespace SolidworksExecution.Services
                     else effective = dim.SystemValue;
                 }
                 catch { try { effective = dim.SystemValue; } catch { } }
+
+                var geometry = new JObject
+                {
+                    ["dimension"] = name,
+                    ["requested"] = value.Value,
+                    ["effective"] = effective
+                };
+                if (asm != null)
+                {
+                    // Not rolled back: the caller may be midway through a multi-step change.
+                    var broke = MateProblems(MateFeatures(modelDoc)).Where(kv => !matesBefore.ContainsKey(kv.Key)).Select(kv => kv.Value);
+                    if (broke.Any()) geometry["new_mate_problems"] = new JArray(broke);
+                }
 
                 ExecLog.Write($"modify_dimension: '{name}' requested={value.Value} effective={effective}");
 
@@ -1316,12 +1332,7 @@ namespace SolidworksExecution.Services
                         Features = new List<string>(),
                         Dimensions = new List<string> { name }
                     },
-                    ResultGeometry = new JObject
-                    {
-                        ["dimension"] = name,
-                        ["requested"] = value.Value,
-                        ["effective"] = effective
-                    },
+                    ResultGeometry = geometry,
                     Error = null
                 };
 

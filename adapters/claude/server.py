@@ -185,7 +185,7 @@ def open_new_assembly(template_path: str = "") -> str:
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def analyze_assembly(
-    analysis_type: Literal["components", "components_flat", "mates", "faces", "edges"],
+    analysis_type: Literal["components", "components_flat", "mates", "mate_health", "faces", "edges"],
     component: str = "",
 ) -> str:
     """Analyze the active ASSEMBLY document (read-only, does NOT change state).
@@ -200,7 +200,15 @@ def analyze_assembly(
     analysis_type='mates': all mates in CREATION order — type and alignment from the SolidWorks
         ENUMS (locale-proof), the SI value for distance/angle mates, and per mate entity: owning
         component, entity kind (plane/cylinder/circle/...), and its geometric params in ASSEMBLY
-        space (location + direction + radii).
+        space (location + direction + radii). A mate that is not ok also carries health
+        (see mate_health; also 'suppressed').
+    analysis_type='mate_health': the SHORT answer to "which mates are broken?" — counts plus only the
+        mates in error. health 'broken' = it lost the face/edge it was mated to (lost_reference names the
+        component; re-create the mate), 'over_defined' = both sides are intact but it conflicts with
+        other mates, 'error' = anything else (see error_code). warning=true usually marks a mate dragged
+        into error by another; start with the ones without it. Run it after editing a part used in the
+        assembly and before trusting a position. needs_rebuild=true means the answer may be out of
+        date. Covers this assembly's own mates, not those inside subassemblies.
     analysis_type='faces' / 'edges': ONE component's face/edge list with stable indices — feeds
         add_mate's index-based entity selection. Requires `component` (the Name2 from
         'components'). Coordinates are COMPONENT-LOCAL (the payload carries the transform)."""
@@ -265,6 +273,8 @@ def add_mate(
     value: METERS for distance mates, DEGREES for angle mates (ignored otherwise).
     alignment 'closest' lets SolidWorks pick the nearer solution; the mates reader reports the
     RESOLVED alignment afterwards.
+    A mate that cannot be solved, or that puts another mate in error, FAILS (MATE_OVER_DEFINED /
+    MATE_FAILED): the message names every mate it upset, and the new mate is removed again.
     Returns the mate name + both components' post-rebuild transforms — compare against the
     original's readback after EVERY mate (the stop-check discipline)."""
     params = {"mate_type": mate_type, "alignment": alignment,
@@ -1681,7 +1691,8 @@ def modify_dimension(
           modify_dimension(name, new_value) → analyze again to confirm. Bumps state_version (geometry
           changes, unlike analyze). On COMPLETED the result carries result_geometry
           {dimension, requested, effective}: the value read back from SolidWorks AFTER rebuild — verify
-          it matches your intent (an equation/relation may have driven it elsewhere). This is how you
+          it matches your intent (an equation/relation may have driven it elsewhere). In an assembly,
+          new_mate_problems lists mates this change put in error (the change is kept). This is how you
           build variants (e.g. resize a boss, widen a slot, change a gear's tooth-spacing)."""
     return _call("modify_dimension", {"name": name, "value": value})
 
@@ -2860,7 +2871,8 @@ def add_advanced_mate(
     limit_distance / limit_angle: min_value and max_value (METERS / DEGREES); value = starting position.
     gear: cylindrical faces, ratio_a : ratio_b. rack_pinion: rack edge then pinion face, value = pitch diameter.
     screw: value = travel per revolution. slot: slot face and pin face. cam_follower: cam face then follower.
-    reverse flips the direction of motion."""
+    reverse flips the direction of motion. A mate that fails or upsets another is removed and reported
+    as FAILED, as in add_mate."""
     return _call("add_advanced_mate", {"mate_type": mate_type, "entities": entities, "value": value,
                                        "min_value": min_value, "max_value": max_value, "ratio_a": ratio_a,
                                        "ratio_b": ratio_b, "reverse": reverse, "alignment": alignment})

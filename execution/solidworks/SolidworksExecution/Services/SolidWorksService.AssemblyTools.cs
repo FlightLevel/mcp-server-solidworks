@@ -59,6 +59,7 @@ namespace SolidworksExecution.Services
                     ents.Add(e);
                 }
 
+                var before = SnapshotMates(modelDoc, asm);
                 // Pre-selection marks: rack 64 / pinion 128, cam 1 / follower 8, everything else 1.
                 modelDoc.ClearSelection2(true);
                 for (int i = 0; i < ents.Count; i++)
@@ -140,6 +141,7 @@ namespace SolidworksExecution.Services
                     throw new ToolFailed("ADD_MATE_FAILED",
                         $"SolidWorks did not create the {type} mate (swAddMateError_e {((IMateFeatureData)data).ErrorStatus}). Check that the entity kinds fit the mate.");
                 modelDoc.EditRebuild3();
+                RequireHealthyMate(modelDoc, asm, before, ((IMateFeatureData)data).ErrorStatus);
                 return new ToolOutcome { Features = { "mate=" + mate.Name, "type=" + type } };
             });
         }
